@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .backchannel import Backchannel, event_payload
 from .talk_length import chat_note
+from .capabilities import Capabilities, capability_note
 from .camera import CameraCycle, Cameras, Source
 from .chatgpt_voice import OK_RESULTS, ChatgptVoice
 from .camera import describe as describe_camera
@@ -1920,6 +1921,17 @@ class IdleTalkDirector:
             return MODE_PC_PROMPT
         return ""
 
+    def _capabilities(self) -> Capabilities:
+        """今使える機能 (通常応答の system に一覧で足す。capabilities)。"""
+        mode = "ドラマモード" if self.drama_on else "ブラウザ補正なしモード" if self.pc_on else ""
+        return Capabilities(
+            search=self.web_search is not None, realtime=bool(getattr(self.web_search, "realtime", False)),
+            page=self.page_reader is not None,
+            signals=tuple(self.remo.signals) if self.remo is not None else (), control_off=mode,
+            wake=tuple(getattr(getattr(self.chatgpt, "cfg", None), "phrases", ())),
+            voice_id=self.voices is not None, vision=self.drama_vision,
+            topics=self.topic_worker is not None, weather=self.weather is not None)
+
     def _chat_messages(self, turns: int | None = None, ask: bool = False, length: bool = False) -> list[dict]:
         """system + 履歴。turns を指定すると直近 turns 件だけ渡す。ask なら名前の分からない相手に名前を尋ねさせる。
         length なら最後の利用者発話に合わせた返答の長さの目安を足す (通常応答のみ。talk_length)。"""
@@ -1935,7 +1947,7 @@ class IdleTalkDirector:
             system += DRAMA_CONTEXT_PROMPT.format(lines=lines)
         if length:
             last = next((t["text"] for t in reversed(rows) if t["role"] != "ai" and t["text"]), "")
-            system += chat_note(last)
+            system += capability_note(self._capabilities()) + chat_note(last)
         return [{"role": "system", "content": system}] + (
             history[-turns:] if turns else history)
 
