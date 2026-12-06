@@ -16,6 +16,7 @@ from idle_talk.history import talk_log
 from idle_talk.monitor import MicCapture, Monitor
 from idle_talk.protocol import validate_message
 from idle_talk.store import Store
+from idle_talk.talk_length import CHAT_SHORT_NOTE
 from idle_talk.vad import EnergyVad
 
 
@@ -201,7 +202,7 @@ def test_pc_mode_plays_on_monitor_and_logs_pc(tmp_path):
         assert "PC: 好きな食べ物は何ですか" in h.lines
         assert [(m["speaker"], m["text"]) for m in b.of("transcript")] == [("PC", "好きな食べ物は何ですか")]  # 文字起こし欄にも出す
         assert d._mem_pending == [] and d._mem_task is None  # PC の発言は記憶にしない
-        assert d.seen_[0][-1] == {"role": "user", "content": "好きな食べ物は何ですか"}
+        assert d.seen_[0][-1] == {"role": "user", "content": "好きな食べ物は何ですか" + CHAT_SHORT_NOTE}
         pc_on(d, b, False)
         assert not d.pc_on and d.monitor is None and d.stream_.closed
     try:

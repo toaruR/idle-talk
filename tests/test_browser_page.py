@@ -4,6 +4,7 @@ from urllib.parse import quote
 from idle_talk.browser_page import (PAGE_FAIL, PAGE_NOTICE, SUMMARY_NOTICE, PageReader, body_excerpt, normalize_url,
                                     page_messages, page_title, summary_url, wants_page, wants_summary)
 from idle_talk.pipeline import ResponsePipeline
+from idle_talk.talk_length import CHAT_LONG_NOTE, CHAT_SHORT_NOTE
 from idle_talk.web_search import READER_URL
 
 
@@ -95,7 +96,7 @@ def run(page, shot=None, user="このページどう思う？", llm_out=("面白
 
     p = ResponsePipeline(llm, lambda t: b"w", lambda: None, lambda ep, u, c, t, w: spoken.append(t), emits.append)
     asyncio.run(p.respond([{"role": "system", "content": "S"}, {"role": "user", "content": user}],
-                          search=lambda q: [], page=page, shot=shot))
+                          search=lambda q: [], page=page, shot=shot, length_hint=True))
     return p, seen, spoken
 
 
@@ -104,6 +105,7 @@ def test_pipeline_reads_page():
     p, seen, spoken = run(lambda: page)
     assert spoken == [PAGE_NOTICE, "面白い記事だね。"]
     assert len(seen) == 1 and seen[0][-1]["content"].endswith("本文")  # 検索の指示を付けた 1 回目は呼ばない
+    assert all(note not in m["content"] for m in seen[0] for note in (CHAT_SHORT_NOTE, CHAT_LONG_NOTE))
     assert p.links == [{"title": "記事", "url": "https://example.com/a"}]
     assert {"t": "links", "items": p.links} in run.emits  # 読んだ URL を画面の URL 欄に出す
 

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from idle_talk.director import NO_QUESTION_NOTE  # noqa: E402
 from idle_talk.persona import PersonaBook  # noqa: E402
-from idle_talk.talk_length import CHAT_LONG_NOTE, chat_note  # noqa: E402
+from idle_talk.talk_length import CHAT_LONG_NOTE, chat_note, with_chat_note  # noqa: E402
 from idle_talk.topics import ends_with_question  # noqa: E402
 from idle_talk.web_search import with_search_rule  # noqa: E402
 
@@ -35,16 +35,16 @@ def sentences(t: str) -> int:
     return len([s for s in re.split(r"(?<=[。！？!?])", t) if s.strip()])
 
 
-def system(book: PersonaBook, pid: str, user: str, may_ask: bool) -> str:
+def system(book: PersonaBook, pid: str, may_ask: bool) -> str:
     book.select(pid)
-    return book.system_prompt() + ("" if may_ask else NO_QUESTION_NOTE) + chat_note(user)
+    return book.system_prompt() + ("" if may_ask else NO_QUESTION_NOTE)
 
 
 def example(book: PersonaBook, pid: str, context: list[dict], user: str, reply: str, may_ask: bool,
             today: dt.date) -> dict:
-    msgs = [{"role": "system", "content": system(book, pid, user, may_ask)}] + context + [
+    msgs = [{"role": "system", "content": system(book, pid, may_ask)}] + context + [
         {"role": "user", "content": user}]
-    return {"messages": with_search_rule(msgs, today) + [{"role": "assistant", "content": reply}]}
+    return {"messages": with_chat_note(with_search_rule(msgs, today)) + [{"role": "assistant", "content": reply}]}
 
 
 def card_example(book: PersonaBook, r: dict) -> dict:

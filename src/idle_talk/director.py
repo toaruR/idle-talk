@@ -25,7 +25,6 @@ from datetime import datetime
 from pathlib import Path
 
 from .backchannel import Backchannel, event_payload
-from .talk_length import chat_note
 from .capabilities import Capabilities, capability_note
 from .camera import CameraCycle, Cameras, Source
 from .chatgpt_voice import OK_RESULTS, ChatgptVoice
@@ -1932,9 +1931,10 @@ class IdleTalkDirector:
             voice_id=self.voices is not None, vision=self.drama_vision,
             topics=self.topic_worker is not None, weather=self.weather is not None)
 
-    def _chat_messages(self, turns: int | None = None, ask: bool = False, length: bool = False) -> list[dict]:
+    def _chat_messages(self, turns: int | None = None, ask: bool = False, *,
+                       include_capabilities: bool = False) -> list[dict]:
         """system + 履歴。turns を指定すると直近 turns 件だけ渡す。ask なら名前の分からない相手に名前を尋ねさせる。
-        length なら最後の利用者発話に合わせた返答の長さの目安を足す (通常応答のみ。talk_length)。"""
+        include_capabilities なら利用可能な機能を system に足す。"""
         rows = history_window(self.store, self.cfg)
         history = [{"role": "assistant" if t["role"] == "ai" else "user", "content": t["text"]}
                    for t in rows if t["text"]]
@@ -1945,9 +1945,8 @@ class IdleTalkDirector:
         lines = self.drama.context_text() if self.drama_on else ""
         if lines:
             system += DRAMA_CONTEXT_PROMPT.format(lines=lines)
-        if length:
-            last = next((t["text"] for t in reversed(rows) if t["role"] != "ai" and t["text"]), "")
-            system += capability_note(self._capabilities()) + chat_note(last)
+        if include_capabilities:
+            system += capability_note(self._capabilities())
         return [{"role": "system", "content": system}] + (
             history[-turns:] if turns else history)
 
@@ -2026,7 +2025,7 @@ class IdleTalkDirector:
     # ---- 唯一の再生/キャンセル/確定経路 (不変条件 3) ----
     async def _respond(self) -> None:
         # ブラウザ補正なしモード: 名前の質問は相手に答えさせてしまう。ドラマモード: 動画の声は名乗らない (拾った台詞に尋ねた。2026-10-19)
-        messages = self._chat_messages(ask=not (self.pc_on or self.drama_on), length=True)
+        messages = self._chat_messages(ask=not (self.pc_on or self.drama_on), include_capabilities=True)
         residence_question = self._plan_residence_question()
         if residence_question:
             messages[0]["content"] += ASK_NOTE
@@ -2038,7 +2037,8 @@ class IdleTalkDirector:
             await self.pipeline.respond(messages, search=self.web_search, page=self.page_reader,
                                         control=self.remo if not (self.pc_on or self.drama_on) else None,
                                         shot=self._page_shot if self.page_capture and self.drama_vision else None,
-                                        tail=ASK_QUESTION if self._ask_plan is not None else residence_question)
+                                        tail=ASK_QUESTION if self._ask_plan is not None else residence_question,
+                                        length_hint=True)
         except asyncio.CancelledError:  # 準備中の再発話で生成が取り消された: 旧世代の結果は破棄扱い (E15)
             self.pipeline._discard(ep, "<cancelled generation>")
             raise

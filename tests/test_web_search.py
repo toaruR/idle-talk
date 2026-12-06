@@ -6,6 +6,7 @@ import pytest
 
 from idle_talk import pipeline as pipeline_mod
 from idle_talk.pipeline import ResponsePipeline
+from idle_talk.talk_length import chat_note
 from idle_talk.web_search import (
     ANSWER_TURNS,
     BING_NEWS_URL,
@@ -297,12 +298,15 @@ def test_search_mark_announces_then_answers_from_results():
                                   lambda q: queries.append(q) or parse_duckduckgo(LITE_PAGE))
 
     async def run():
-        await p.respond(MSGS, search=lambda q: queries.append(q) or parse_duckduckgo(LITE_PAGE))
+        await p.respond(MSGS, search=lambda q: queries.append(q) or parse_duckduckgo(LITE_PAGE), length_hint=True)
         await asyncio.sleep(0)  # 別スレッドからの emit を受け取る
     asyncio.run(run())
     assert queries == ["日経平均株価"]
     assert audio == [SEARCH_NOTICE, "今日は6万円台です。"]
     assert "検索: 検索語" in calls[0][0]["content"] and "検索: 検索語" not in calls[1][0]["content"]
+    note = chat_note(MSGS[-1]["content"])
+    assert calls[0][-1]["content"] == MSGS[-1]["content"] + note
+    assert all(note not in m["content"] for m in calls[1])
     assert "67,777.52" in calls[1][-1]["content"]
     assert [(m["t"], m["active"]) for m in emits if m["t"] == "search"] == [("search", True), ("search", False)]
 
@@ -324,7 +328,7 @@ def test_without_search_no_rule_and_mark_is_spoken():
 def test_empty_query_falls_back_to_user_text():
     queries = []
     p, _, _, _ = make([["検索:\n"], ["分かりません。"]], None)
-    asyncio.run(p.respond(MSGS, search=lambda q: queries.append(q) or []))
+    asyncio.run(p.respond(MSGS, search=lambda q: queries.append(q) or [], length_hint=True))
     assert queries == ["日経平均株価をおしえて"]
 
 

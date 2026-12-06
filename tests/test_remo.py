@@ -161,7 +161,7 @@ def test_pipeline_uses_latest_user_text_and_speaks_actual_result():
                 {"role": "user", "content": "照明消して"},
                 {"role": "assistant", "content": "古い会話"},
                 {"role": "user", "content": "冷房26度にして"}]
-    asyncio.run(p.respond(messages, control=control))
+    asyncio.run(p.respond(messages, control=control, length_hint=True))
     assert len(device.sent) == 1
     assert audio == ["冷房26度の信号を送りました。"]
     assert seen[-1] == messages[-1]
@@ -217,10 +217,10 @@ def test_cancel_before_first_iterator_step_does_not_send_old_request():
     started, release = threading.Event(), threading.Event()
     original = p._llm_clauses
 
-    def delayed(*args):
+    def delayed(*args, **kwargs):
         started.set()
         release.wait(5)
-        yield from original(*args)
+        yield from original(*args, **kwargs)
 
     p._llm_clauses = delayed
 

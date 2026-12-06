@@ -15,6 +15,7 @@ from .clients import ClientError
 from .epoch import Epoch
 from .errors import ERR_LLM_TIMEOUT, ERR_TTS_FAILED
 from .persona import FALLBACK_END, FALLBACK_START
+from .talk_length import with_chat_note
 from .web_search import (ANSWER_TURNS, LINK_NOTICE, SEARCH_INCOMPLETE_NOTICE, SEARCH_MAX_ROUNDS, SEARCH_NOTICE,
                          SEARCH_WAIT_NOTICE, SEARCH_WAIT_S, find_mark, link_items, parse_query,
                          research_messages, with_link_rule, with_search_rule)
@@ -87,13 +88,14 @@ class ResponsePipeline:
 
     def _llm_clauses(self, messages: list[dict], search: Callable[[str], list[dict]] | None = None,
                      emit: Callable[[dict], None] | None = None, page: Callable[[], dict | None] | None = None,
-                     shot: Callable[[], tuple[str, str] | None] | None = None, control=None):
+                     shot: Callable[[], tuple[str, str] | None] | None = None, control=None, *,
+                     length_hint: bool = False):
         """LLM 出力を節にする (別スレッドで回る)。emit はイベントループへ渡すメッセージ送出。
         LLM が失敗したら 5001 を送り、途中まで話したか (お知らせの定型文は数えない) で選んだ一言を読む。"""
         emit = emit or self._emit
         spoke = False
         try:
-            for clause in self._llm_body(messages, search, emit, page, shot, control):
+            for clause in self._llm_body(messages, search, emit, page, shot, control, length_hint=length_hint):
                 spoke = spoke or clause not in _NOTICES
                 yield clause
         except (ClientError, OSError, ValueError, TimeoutError) as e:  # LlmTimeout 等/接続断
@@ -103,7 +105,7 @@ class ResponsePipeline:
 
     def _llm_body(self, messages: list[dict], search: Callable[[str], list[dict]] | None,
                   emit: Callable[[dict], None], page: Callable[[], dict | None] | None,
-                  shot: Callable[[], tuple[str, str] | None] | None, control=None):
+                  shot: Callable[[], tuple[str, str] | None] | None, control=None, *, length_hint: bool = False):
         sp = ClauseSplitter()
         ep = self.epoch.current
         last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
@@ -130,6 +132,8 @@ class ResponsePipeline:
         first = messages
         if search is not None:
             first = with_search_rule(with_link_rule(messages) if links else messages)
+        if length_hint:
+            first = with_chat_note(first)
         toks = iter(self._llm(first))
         if search is None:
             for tok in toks:
@@ -278,10 +282,12 @@ class ResponsePipeline:
 
     async def respond(self, messages: list[dict], search: Callable[[str], list[dict]] | None = None,
                       tail: str = "", page: Callable[[], dict | None] | None = None,
-                      shot: Callable[[], tuple[str, str] | None] | None = None, control=None) -> int:
+                      shot: Callable[[], tuple[str, str] | None] | None = None, control=None, *,
+                      length_hint: bool = False) -> int:
         """search を渡すと、LLM が「検索: 語」と答えたときに Web 検索してから答える。tail は返答の後に必ず読む定型文。
         page を渡すと、利用者が「このページどう思う？」等と頼んだときに見ているページを読んで答える。
-        shot は本文が読めないときに代わりに見る前面のウィンドウの画面。"""
+        shot は本文が読めないときに代わりに見る前面のウィンドウの画面。
+        length_hint なら最初の通常応答の LLM 入力に返答の長さの目安を足す。"""
         loop = asyncio.get_running_loop()
         emit = lambda m: loop.call_soon_threadsafe(self._emit, m)  # noqa: E731  節の生成は別スレッドで回る
         # イテレータの初回実行より前に cancel されても、開始時の世代で判定する。
@@ -290,7 +296,7 @@ class ResponsePipeline:
         if control is not None:
             def guarded(text, llm, current):
                 return control(text, llm, lambda: self.epoch.is_current(ep)) if self.epoch.is_current(ep) else ""
-        clauses = self._llm_clauses(messages, search, emit, page, shot, guarded)
+        clauses = self._llm_clauses(messages, search, emit, page, shot, guarded, length_hint=length_hint)
         if tail:
             clauses = _then(clauses, tail)
         return await self.play_utterance(clauses)

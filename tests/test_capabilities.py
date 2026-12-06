@@ -44,10 +44,10 @@ def test_director_adds_note_to_normal_response_only(tmp_path):
     try:
         d.remo = SimpleNamespace(signals={"light:down": {}})
         assert "このアプリ) の機能" not in d._chat_messages()[0]["content"]
-        system = d._chat_messages(length=True)[0]["content"]
+        system = d._chat_messages(include_capabilities=True)[0]["content"]
         assert "登録済み: 照明を一段暗く" in system.split("今使えること:")[1].split("この一覧")[0]
         d.drama_on = True
-        assert "今はドラマモード中なので使えない" in d._chat_messages(length=True)[0]["content"]
+        assert "今はドラマモード中なので使えない" in d._chat_messages(include_capabilities=True)[0]["content"]
     finally:
         d.close()
         store.close()
