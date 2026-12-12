@@ -2,6 +2,7 @@
 
 エンジンは [asr].engine で選ぶ。reazon (既定) は ReazonSpeech を sherpa-onnx で CPU 実行し、
 haas は Haas-ja-v1.0 を onnxruntime で GPU ([asr].gpu) 実行する (idle_talk.haas_onnx)。
+cohere は Cohere Transcribe 2 を transformers で GPU ([asr].gpu) 実行する (torch が要るので [asr].python で venv を指せる)。
 どちらも faster-whisper と同じ形のセグメント (text / no_speech_prob / compression_ratio) を返す。
 """
 from __future__ import annotations
@@ -170,7 +171,35 @@ def load_haas_model(asr: Asr) -> HaasModel:
     return HaasModel(rec)
 
 
-_LOADERS = {"reazon": load_reazon_model, "haas": load_haas_model, "whisper": lambda asr: load_whisper_model()}
+def load_cohere_model(asr: Asr) -> HaasModel:
+    """Cohere Transcribe 2 ([asr].cohere_model) を読み込む (transformers>=5.27 と torch が要る)。
+
+    GPU は bfloat16、CPU は float32。language="ja" で 1 発話ずつ認識する。読み込み後に 1 秒の無音を 1 回認識しておく。"""
+    import numpy as np
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    device = f"cuda:{asr.gpu}" if asr.gpu >= 0 else "cpu"
+    dtype = torch.bfloat16 if asr.gpu >= 0 else torch.float32
+    if asr.gpu < 0:
+        torch.set_num_threads(asr.threads)
+    processor = AutoProcessor.from_pretrained(asr.cohere_model)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(asr.cohere_model, dtype=dtype).to(device).eval()
+
+    def recognize(audio) -> str:
+        inputs = processor.apply_transcription_request(np.asarray(audio, np.float32), language="ja")
+        inputs = inputs.to(model.device, dtype=model.dtype)
+        with torch.inference_mode():
+            out = model.generate(**inputs)
+        return processor.decode(out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0]
+
+    recognize(np.zeros(HaasModel.RATE, np.float32))
+    print(f"asr_worker: cohere {asr.cohere_model} on {device}", file=sys.stderr)
+    return HaasModel(recognize)
+
+
+_LOADERS = {"reazon": load_reazon_model, "haas": load_haas_model, "whisper": lambda asr: load_whisper_model(),
+            "cohere": load_cohere_model}
 
 
 def load_asr_model(asr: Asr):
@@ -179,8 +208,10 @@ def load_asr_model(asr: Asr):
 
 _INSTALL_HINT = {"reazon": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "haas": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
-                 "whisper": "faster_whisper is not installed ({e}); pip install faster-whisper"}
-_MODEL_KEY = {"reazon": "model_dir", "haas": "haas_dir", "whisper": "model_dir"}
+                 "whisper": "faster_whisper is not installed ({e}); pip install faster-whisper",
+                 "cohere": "torch / transformers is not installed ({e}); pip install torch \"transformers[audio]>=5.27\" "
+                           "(または [asr].python に入れた venv の python を書く)"}
+_MODEL_KEY = {"reazon": "model_dir", "haas": "haas_dir", "whisper": "model_dir", "cohere": "cohere_model"}
 
 
 def make_transcribe(model, cfg: Config | None = None) -> Callable[[int, str], dict]:

@@ -101,6 +101,20 @@ Haas-ja-v1.0 は GPU で動く音声認識です。ReazonSpeech と切り換え�
    - 実際に GPU で動いているかは `data/asr_worker.log` の `haas on CUDAExecutionProvider` で確かめられます。
      `CPUExecutionProvider` と出たら GPU 版の onnxruntime が読めていません（CPU でも動きますが、1 発話に 1〜2 秒かかります）。
 
+#### Cohere Transcribe 2（試用）
+
+torch が要るので、別の venv に入れて `[asr].python` で指します（[比較](docs/research/2026-12-13-cohere-transcribe-2-ja.md)）。
+
+```
+uv venv .cache/cohere-venv --python 3.12
+uv pip install --python .cache/cohere-venv/Scripts/python.exe torch --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python .cache/cohere-venv/Scripts/python.exe "transformers[audio]>=5.27.0" accelerate numpy jsonschema
+idle-talk.cmd asr cohere
+```
+
+- `idle_talk.toml` の `[asr]` に `python = ".cache/cohere-venv/Scripts/python.exe"`、モデルは `cohere_model`（既定は Nano、VRAM 約 1GB）。
+- `data/asr_worker.log` に `cohere ... on cuda:0` と出れば GPU で動いています。
+
 ## Nature Remo mini を LAN 内で操作する
 
 音声認識・ローカルLLM・RemoのLocal APIを使います。この機能はクラウドAPIやトークンを使いません。既存のニュース検索などの通信設定は別です。

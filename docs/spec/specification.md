@@ -104,6 +104,11 @@ flowchart LR
   - CUDA の DLL は pip で入れたものから読む。
   - ONNX 版の認識結果は、NeMo 版と 7,025 件すべてで一致した。
   - asr-ja-bench (JSUT・JVNV・FLEURS) で、CER strict は ReazonSpeech の 7.36% から 4.79% に下がった。比較は `docs/research/2026-10-31-asr-comparison-haas-ja.md`。
+- `cohere` は Cohere Transcribe 2 を transformers で動かす (`load_cohere_model`、2026-12-13 に試用として追加)。
+  - モデルは `[asr].cohere_model` (既定 Nano `CohereLabs/cohere-transcribe-2.0-nano`)。初回に Hugging Face から取得する。
+  - `[asr].gpu` の GPU に bf16 で載せる (-1 なら CPU・float32)。`language="ja"` で 1 発話ずつ認識し、`HaasModel` に包んで物音・幻聴の除外を通す。
+  - torch が要るので、`[asr].python` に torch の入った venv の Python を書くと、ctl がその Python で asr_worker を起動する (相対パスは設定ファイルのフォルダから)。
+  - TV 80 クリップで CER は Nano 12.1%・2B 10.5% (ReazonSpeech 10.8%)、1 発話の中央値は Nano 536ms (GPU)。比較は `docs/research/2026-12-13-cohere-transcribe-2-ja.md`。
 - `idle-talk.cmd asr reazon|haas` で、`[asr].engine` を切り換える。
 - `whisper` は faster-whisper `small` を CUDA/float16 で動かす。
 - パッケージやモデルが無いと、ASR ワーカーは exit 2 で終わる。

@@ -13,12 +13,16 @@ web = 8000   # web/ の配信 (main が起動。ブラウザは http://127.0.0.1
 #   haas   = Haas-ja-v1.0 (GPU。ReazonSpeech より誤りが少なく、感情のこもった声や文頭の「はぁ？」「えー」を落としにくい。
 #            pip install onnxruntime-gpu と、tools/haas_export_onnx.py で書き出したモデルが要る。docs/research/2026-10-31-asr-comparison-haas-ja.md)
 #   whisper = faster-whisper small (GPU0)
+#   cohere = Cohere Transcribe 2 (GPU。Hugging Face から初回に自動で取得。torch と transformers>=5.27 が要るので、
+#            それを入れた venv の python を下の python に書く。docs/research/2026-12-13-cohere-transcribe-2-ja.md)
 # このファイルを手で変えたら idle-talk.cmd restart。
-engine = "haas"
+engine = "cohere"
 model_dir = "data/models/reazonspeech"  # reazon のモデル (sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01, Apache-2.0)
 threads = 2           # reazon の CPU スレッド数 (1〜32)。AivisSpeech の声が遅れるなら下げる。haas を CPU で動かすときにも使う
 haas_dir = "data/models/haas-ja"  # haas のモデル (Haas-ja-v1.0 を ONNX にしたもの, Apache-2.0)
-gpu = 0               # haas を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。重みだけで VRAM 約 2.4GB
+gpu = 0               # haas・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。重みだけで VRAM 約 2.4GB
+cohere_model = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere のモデル (Nano 450M・VRAM 約 1GB / 2B は CohereLabs/cohere-transcribe-2.0・約 4GB)
+python = ".cache/cohere-venv/Scripts/python.exe"  # asr_worker を動かす Python。空なら idle-talk と同じ Python
 # 食器の音・咳などを「はい」「誰」「ハハ」と聞き違える対策: short_chars 字以下の認識結果は、
 # AI の声の最中か、話し終えてから short_reply_s 秒以内 (返事・相槌) のときだけ使う。short_chars=0 で無効。
 # AI が話し続けると文脈の条件が常に成り立つので、short_reply_s=0 なら AI の声の最中も含めて常に捨てる

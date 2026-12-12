@@ -205,6 +205,27 @@ def test_asr_command_restarts_running_worker(tmp_path, monkeypatch, capsys):
     (tmp_path / ctl.ASR_PID_FILE).write_text(str(os.getpid()))
     calls = []
     monkeypatch.setattr(ctl, "stop_asr_worker", lambda d: calls.append("stop"))
-    monkeypatch.setattr(ctl, "start_one", lambda name, module, args, pid_file, log: calls.append(module) or 1)
+    monkeypatch.setattr(ctl, "start_one", lambda name, module, args, pid_file, log, **kw: calls.append(module) or 1)
     assert ctl.main(["asr", "haas", "--data-dir", str(tmp_path), "--config", str(f)]) == 0
     assert calls == ["stop", "idle_talk.asr_worker"]
+
+
+def test_asr_worker_runs_under_configured_python(tmp_path, monkeypatch):
+    f = tmp_path / "s.toml"
+    f.write_text('[asr]\nengine = "reazon"\npython = "C:/venv/python.exe"\n', encoding="utf-8")
+    (tmp_path / ctl.ASR_PID_FILE).write_text(str(os.getpid()))
+    argvs = []
+
+    class Proc:
+        pid = os.getpid()
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ctl, "stop_asr_worker", lambda d: None)
+    monkeypatch.setattr(ctl, "spawn_exe", lambda argv, log: argvs.append(argv) or Proc())
+    monkeypatch.setattr(ctl, "wait_until", lambda cond, t: True)
+    assert ctl.main(["asr", "cohere", "--data-dir", str(tmp_path), "--config", str(f)]) == 0
+    assert argvs[0][:3] == ["C:/venv/python.exe", "-m", "idle_talk.asr_worker"]
+    f.write_text('[asr]\npython = "v/py.exe"\n', encoding="utf-8")
+    assert ctl.asr_python(f) == str(tmp_path.resolve() / "v/py.exe")

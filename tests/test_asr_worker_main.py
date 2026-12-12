@@ -190,8 +190,12 @@ def test_load_asr_defaults_and_validation(tmp_path):
     f.write_text('[asr]\nengine = "haas"\nhaas_dir = "D:/m/haas"\ngpu = 1\n', encoding="utf-8")
     assert load_asr(f) == Asr("haas", haas_dir="D:/m/haas", gpu=1)
     assert Asr().haas_dir == "data/models/haas-ja" and Asr().gpu == 0
+    f.write_text('[asr]\nengine = "cohere"\npython = "C:/v/python.exe"\n', encoding="utf-8")
+    assert load_asr(f) == Asr("cohere", python="C:/v/python.exe")
+    assert Asr().cohere_model == "CohereLabs/cohere-transcribe-2.0-nano" and Asr().python == ""
     for bad in ('engine = "vosk"', "threads = 0", 'threads = "2"', 'model_dir = ""', "foo = 1",
-                'haas_dir = ""', "gpu = -2", 'gpu = "0"', "gpu = 16"):
+                'haas_dir = ""', "gpu = -2", 'gpu = "0"', "gpu = 16",
+                'cohere_model = ""', "python = 1"):
         f.write_text(f"[asr]\n{bad}\n", encoding="utf-8")
         with pytest.raises(ValueError):
             load_asr(f)

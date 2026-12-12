@@ -56,9 +56,11 @@ def wait_until(cond: Callable[[], bool], timeout_s: float) -> bool:
     return cond()
 
 
-def spawn(module: str, args: list[str], log_path: Path) -> subprocess.Popen:
-    """端末から切り離して python -m module を起動する (端末を閉じても・Ctrl+C でも止まらない)。"""
-    return spawn_exe([sys.executable, "-m", module, *args], log_path)
+def spawn(module: str, args: list[str], log_path: Path, python: str = "") -> subprocess.Popen:
+    """端末から切り離して python -m module を起動する (端末を閉じても・Ctrl+C でも止まらない)。
+
+    python を指定すればその Python で起動する (asr_worker を torch の入った venv で動かす [asr].python)。"""
+    return spawn_exe([python or sys.executable, "-m", module, *args], log_path)
 
 
 def spawn_exe(argv: list[str], log_path: Path) -> subprocess.Popen:
@@ -72,9 +74,18 @@ def spawn_exe(argv: list[str], log_path: Path) -> subprocess.Popen:
         return subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
 
 
-def start_one(name: str, module: str, args: list[str], pid_file: Path, log_path: Path) -> int | None:
+def asr_python(config: str | Path) -> str:
+    """[asr].python (asr_worker を動かす Python)。相対パスは設定ファイルのフォルダから解決する。空なら空。"""
+    py = load_asr(config).python
+    if not py or Path(py).is_absolute():
+        return py
+    return str(Path(config).resolve().parent / py)
+
+
+def start_one(name: str, module: str, args: list[str], pid_file: Path, log_path: Path,
+              python: str = "") -> int | None:
     """起動して PID ファイルが書かれるのを待つ。起動直後に終了したら None。"""
-    proc = spawn(module, args, log_path)
+    proc = spawn(module, args, log_path, python) if python else spawn(module, args, log_path)
     if wait_until(lambda: read_pid(pid_file) is not None or proc.poll() is not None, START_CHECK_S) \
             and proc.poll() is not None:
         print(f"{name}: failed to start (exit {proc.returncode}). see {log_path}")
@@ -149,7 +160,8 @@ def cmd_start(args: argparse.Namespace, data_dir: Path) -> int:
     if asr_pid is not None:
         print(f"asr_worker: already running (pid {asr_pid})")
     elif start_one("asr_worker", "idle_talk.asr_worker", [*common, "--pid-file", str(data_dir / ASR_PID_FILE)],
-                   data_dir / ASR_PID_FILE, data_dir / "asr_worker.log") is None:
+                   data_dir / ASR_PID_FILE, data_dir / "asr_worker.log",
+                   python=asr_python(args.config)) is None:
         return 1
     if start_one("idle-talk", "idle_talk.main", [*common, "--data-dir", str(data_dir)],
                  data_dir / PID_FILE, data_dir / "idle_talk.log") is None:
@@ -234,7 +246,8 @@ def cmd_asr(args: argparse.Namespace, data_dir: Path) -> int:
     data_dir.mkdir(parents=True, exist_ok=True)
     pid = start_one("asr_worker", "idle_talk.asr_worker",
                     ["--config", str(args.config), "--pid-file", str(data_dir / ASR_PID_FILE)],
-                    data_dir / ASR_PID_FILE, data_dir / "asr_worker.log")
+                    data_dir / ASR_PID_FILE, data_dir / "asr_worker.log",
+                    python=asr_python(args.config))
     return 0 if pid is not None else 1
 
 
