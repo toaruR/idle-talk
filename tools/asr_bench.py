@@ -4,6 +4,9 @@ python tools/asr_bench.py [--wavs data/asr_bench] [--reazon-dir data/models/reaz
 入力は tools/asr_record.py が作る <wavs>/<id>.wav と <wavs>/refs.tsv。
 - whisper: idle_talk.asr_worker の WhisperModel("small", cuda, float16) + transcribe_pcm (幻聴フィルタ込み)
 - reazon : sherpa-onnx OfflineRecognizer (transducer, greedy)。<reazon-dir> の encoder/decoder/joiner*.onnx と tokens.txt
+- haas   : 本番の asr_worker と同じ Haas-ja-v1.0 (onnxruntime、GPU は --gpu)
+- cohere / cohere-nano : Cohere Transcribe 2 (2B / 450M、transformers>=5.27 + torch、GPU は --gpu、bf16)。
+  本番の ChunkedModel に包み、reazon と同じ物音除外・幻聴除外を通す
 CER は NFKC + 句読点・空白除去 + 漢数字→算用数字の後の文字単位編集距離 / 正解文字数 (全体)。正解が空の録音は「出力文字数」を幻聴として数える。
 遅延は 1 クリップの認識呼び出しの壁時計 (最初の 1 回はウォームアップとして別計測)。結果は <wavs>/results.csv にも書く。
 """
@@ -91,6 +94,41 @@ def make_reazon(model_dir: Path, threads: int) -> Callable[[np.ndarray], str]:
     return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
+def make_haas(haas_dir: Path, gpu: int, threads: int) -> Callable[[np.ndarray], str]:
+    from idle_talk.asr_worker import load_haas_model, transcribe_pcm
+    from idle_talk.config import Asr
+
+    model = load_haas_model(Asr(engine="haas", haas_dir=str(haas_dir), gpu=gpu, threads=threads))
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
+
+
+COHERE_MODELS = {"cohere": "CohereLabs/cohere-transcribe-2.0", "cohere-nano": "CohereLabs/cohere-transcribe-2.0-nano"}
+
+
+def make_cohere(model_id: str, gpu: int) -> Callable[[np.ndarray], str]:
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    from idle_talk.asr_worker import HaasModel, transcribe_pcm
+
+    device = f"cuda:{gpu}" if gpu >= 0 else "cpu"
+    dtype = torch.bfloat16 if gpu >= 0 else torch.float32
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, dtype=dtype).to(device).eval()
+
+    def recognize(a: np.ndarray) -> str:
+        inputs = processor.apply_transcription_request(a, language="ja").to(model.device, dtype=model.dtype)
+        with torch.inference_mode():
+            out = model.generate(**inputs)
+        text = processor.decode(out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0]
+        if gpu >= 0:
+            torch.cuda.synchronize()
+        return text
+
+    wrapped = HaasModel(recognize)
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, wrapped))
+
+
 def bench(name: str, load: Callable[[], Callable[[np.ndarray], str]], clips) -> list[dict]:
     t0 = time.perf_counter()
     run = load()
@@ -120,7 +158,7 @@ def summary(name: str, rows: list[dict]) -> str:
     rtf = sum(r["lat_ms"] for r in rows) / max(1, sum(r["dur_ms"] for r in rows))
     noise = sum(r["noise_chars"] for r in rows)
     exact = sum(1 for r in speech if r["edits"] == 0)
-    return (f"{name:8} CER {cer * 100:5.1f}%  完全一致 {exact}/{len(speech)}  物音での出力 {noise} 字  "
+    return (f"{name:11} CER {cer * 100:5.1f}%  完全一致 {exact}/{len(speech)}  物音での出力 {noise} 字  "
             f"遅延 p50 {statistics.median(lats):.0f}ms p95 {p95}ms  RTF {rtf:.3f}")
 
 
@@ -129,12 +167,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wavs", type=Path, default=ROOT / "data/asr_bench")
     p.add_argument("--reazon-dir", type=Path, default=ROOT / "data/models/reazonspeech")
     p.add_argument("--threads", type=int, default=2, help="sherpa-onnx の CPU スレッド数 (話者識別と同じ 2 が既定)")
-    p.add_argument("--engines", default="whisper,reazon")
+    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,haas,cohere,cohere-nano から")
+    p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
+    p.add_argument("--gpu", type=int, default=0, help="haas / cohere の GPU 番号 (-1 で CPU)")
+    p.add_argument("--out", type=Path, help="結果の CSV (既定 <wavs>/results.csv)")
     args = p.parse_args(argv)
+    if any(e in COHERE_MODELS for e in args.engines.split(",")):
+        import torch  # noqa: F401  onnxruntime-gpu (haas) が先に別版の cuDNN を読むと torch の読み込みが WinError 127 で落ちる
     clips = load_clips(args.wavs)
-    loaders = {"whisper": make_whisper, "reazon": lambda: make_reazon(args.reazon_dir, args.threads)}
+    loaders = {"whisper": make_whisper, "reazon": lambda: make_reazon(args.reazon_dir, args.threads),
+               "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
+    loaders.update({k: (lambda m=m: make_cohere(m, args.gpu)) for k, m in COHERE_MODELS.items()})
     results = {e: bench(e, loaders[e], clips) for e in args.engines.split(",")}
-    with open(args.wavs / "results.csv", "w", encoding="utf-8-sig", newline="") as f:
+    with open(args.out or args.wavs / "results.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(next(iter(results.values()))[0]))
         w.writeheader()
         for rows in results.values():
