@@ -1,0 +1,203 @@
+# knowledge-kit:managed file=kit-release version=1.18.1
+# このファイルは knowledge-kit の install_kit.py が管理し、キット更新時に上書きします。
+# 設定は .github/kit-release.json で変えてください(使い方: docs/guides/knowledge-kit-usage.md)。
+# 無効化: python <キット>/install_kit.py <このリポジトリ> --disable-release-workflow
+name: kit-release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["**"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版(省略時は版ファイルの値)"
+        required: false
+        default: ""
+      draft:
+        description: "下書きとして作る"
+        type: boolean
+        default: false
+      prerelease:
+        description: "プレリリースにする"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kit-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # ブランチへの push は default ブランチだけを対象にする(他ブランチは起動直後に終了)
+    if: >-
+      github.event_name != 'push' ||
+      github.ref_type == 'tag' ||
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CFG=.github/kit-release.json
+
+          cfg() {  # cfg <key> : 設定値(無ければ空)
+            if [ -f "$CFG" ]; then
+              jq -r --arg k "$1" 'if has($k) and .[$k] != null then .[$k] | tostring else empty end' "$CFG"
+            fi
+          }
+
+          read_version() {  # read_version <file> [rev] : 版ファイルから版を読む(rev 指定時はその時点の内容)
+            local file="$1" rev="${2:-}" content
+            if [ -n "$rev" ]; then
+              content=$(git show "$rev:$file" 2>/dev/null) || return 0
+            else
+              [ -f "$file" ] || return 0
+              content=$(cat "$file")
+            fi
+            printf '%s' "$content" | python3 -c '
+          import json, re, sys, tomllib
+          name, text = sys.argv[1], sys.stdin.read()
+          base = name.rsplit("/", 1)[-1]
+          v = ""
+          try:
+              if base.endswith(".json"):
+                  v = json.loads(text).get("version") or ""
+              elif base.endswith(".toml"):
+                  d = tomllib.loads(text)
+                  v = (d.get("project", {}).get("version")
+                       or d.get("package", {}).get("version")
+                       or d.get("tool", {}).get("poetry", {}).get("version") or "")
+              elif base.endswith(".py"):
+                  m = re.search(r"__version__\s*=\s*[\"\x27]([^\"\x27]+)", text)
+                  v = m.group(1) if m else ""
+              else:
+                  v = text.strip().splitlines()[0].strip() if text.strip() else ""
+          except Exception:
+              v = ""
+          print(str(v).strip())
+          ' "$file"
+          }
+
+          if [ -f "$CFG" ] && jq -e 'has("tag_prefix")' "$CFG" >/dev/null; then
+            PREFIX=$(cfg tag_prefix)
+          else
+            PREFIX=v
+          fi
+          VERSION_FILE=$(cfg version_file)
+          if [ -z "$VERSION_FILE" ]; then
+            for f in package.json pyproject.toml Cargo.toml VERSION $(ls -1 *.version 2>/dev/null | head -n 1); do
+              if [ -n "$(read_version "$f")" ]; then VERSION_FILE="$f"; break; fi
+            done
+          fi
+          echo "detected version file: ${VERSION_FILE:-(none)}"
+
+          case "$EVENT_NAME" in
+            push)
+              if [ "$REF_TYPE" = tag ]; then
+                case "$REF_NAME" in
+                  "$PREFIX"*) TAG="$REF_NAME"; VERSION="${REF_NAME#"$PREFIX"}" ;;
+                  *) echo "tag $REF_NAME does not match prefix '$PREFIX'; skip"; exit 0 ;;
+                esac
+              else
+                [ -n "$VERSION_FILE" ] || { echo "no version file; skip"; exit 0; }
+                VERSION=$(read_version "$VERSION_FILE")
+                OLD=""
+                if [ -n "$BEFORE_SHA" ] && ! [[ "$BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "$BEFORE_SHA" 2>/dev/null; then
+                  OLD=$(read_version "$VERSION_FILE" "$BEFORE_SHA")
+                  if [ "$OLD" = "$VERSION" ]; then echo "version unchanged ($VERSION); skip"; exit 0; fi
+                fi
+                echo "version: ${OLD:-?} -> $VERSION"
+              fi
+              ;;
+            workflow_dispatch)
+              VERSION="${INPUT_VERSION:-}"
+              if [ -z "$VERSION" ]; then
+                [ -n "$VERSION_FILE" ] || { echo "::error::version を指定するか版ファイルを用意してください"; exit 1; }
+                VERSION=$(read_version "$VERSION_FILE")
+              fi
+              VERSION="${VERSION#"$PREFIX"}"
+              ;;
+            *) echo "unsupported event $EVENT_NAME"; exit 0 ;;
+          esac
+
+          if ! [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::不正な版です: '$VERSION'"; exit 1
+          fi
+          TAG="${TAG:-$PREFIX$VERSION}"
+          echo "tag: $TAG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists; skip"; exit 0
+          fi
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TARGET=$(git rev-list -n 1 "$TAG")
+          else
+            TARGET=$(git rev-parse HEAD)
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release $TAG" "$TARGET"
+            git push origin "refs/tags/$TAG"
+          fi
+
+          # 前回タグ: TARGET から辿れる同じ接頭辞のタグのうち、版の並びで TAG の直前にあるもの
+          PREV=$( { git tag --list "$PREFIX*" --merged "$TARGET" | grep -vxF "$TAG"; echo "$TAG"; } \
+                  | sort -V | grep -B1 -xF "$TAG" | grep -vxF "$TAG" || true)
+          RANGE="${PREV:+$PREV..}$TARGET"
+          echo "previous tag: ${PREV:-(none)}"
+
+          NOTES=$(mktemp)
+          if [ "$(cfg commit_log)" != "false" ]; then
+            {
+              echo "## Commits${PREV:+ since $PREV}"
+              echo
+              git log --no-merges --max-count=200 --format='- %h %s' "$RANGE"
+              COUNT=$(git rev-list --no-merges --count "$RANGE")
+              [ "$COUNT" -le 200 ] || echo "- … ほか $((COUNT - 200)) 件"
+              echo
+            } >> "$NOTES"
+          fi
+          if [ "$(cfg submodule_log)" != "false" ] && [ -n "$PREV" ] && [ -f .gitmodules ]; then
+            SUB=$(git diff --submodule=short "$PREV" "$TARGET" \
+                  | awk '/^diff --git/{p=$3; sub(/^a\//,"",p)} /^-Subproject commit/{o=substr($3,1,7)} /^\+Subproject commit/{print "- " p ": " o ".." substr($3,1,7)}' || true)
+            if [ -n "$SUB" ]; then
+              { echo "## Submodules"; echo; echo "$SUB"; echo; } >> "$NOTES"
+            fi
+          fi
+
+          ARGS=(--title "Release $TAG" --verify-tag --generate-notes --notes-file "$NOTES")
+          [ -n "$PREV" ] && ARGS+=(--notes-start-tag "$PREV")
+          if [ "${INPUT_DRAFT:-false}" = "true" ] || [ "$(cfg draft)" = "true" ]; then ARGS+=(--draft); fi
+          if [ "${INPUT_PRERELEASE:-false}" = "true" ] || [[ "$VERSION" == *-* ]]; then
+            ARGS+=(--prerelease)
+          else
+            # gh は既定で「最後に作った Release」を Latest にするため、正式版のタグの中で
+            # 一番新しい版のときだけ Latest にする(過去版の作成や古いタグの push で Latest を奪わない)
+            HIGHEST=$(git tag --list "$PREFIX*" | while IFS= read -r t; do
+                        v="${t#"$PREFIX"}"; [[ "$v" =~ ^[0-9][0-9A-Za-z.+_]*$ ]] && echo "$t"
+                      done | sort -V | tail -n 1 || true)
+            echo "highest release tag: ${HIGHEST:-(none)}"
+            if [ "$TAG" = "$HIGHEST" ]; then ARGS+=(--latest); else ARGS+=(--latest=false); fi
+          fi
+
+          gh release create "$TAG" "${ARGS[@]}"
+          echo "created release $TAG"
