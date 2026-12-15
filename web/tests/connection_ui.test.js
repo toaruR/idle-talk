@@ -11,7 +11,12 @@ function element() {
     addEventListener(name, fn) { this.handlers[name] = fn; },
     setAttribute() {}, add(o) { this.options.push(o); },
     append(...nodes) { for (const node of nodes) { node.parentNode = this; this.children.push(node); } },
-    insertBefore(node, before) { node.parentNode = this; this.children.splice(this.children.indexOf(before), 0, node); },
+    insertBefore(node, before) {
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      const i = before ? this.children.indexOf(before) : -1;
+      if (i < 0) this.children.push(node); else this.children.splice(i, 0, node);
+    },
     remove() {
       const parent = this.parentNode;
       if (parent) parent.children.splice(parent.children.indexOf(this), 1);
@@ -128,14 +133,15 @@ test('AI clauses share one labeled transcript row without changing heard or part
   ui.onText({ epoch: 0, utterance_id: 99, text: '<img src=x onerror=alert(1)>' });
   assert.equal(f.elements.get('transcript_box').hidden, false);
   assert.equal(list.children.length, 3);
-  assert.equal(list.children[0].children[1].textContent, 'あなた');
-  assert.equal(list.children[0].children[2].textContent, 'こんにちは');
+  // 新しいものが上。仮の文字は先頭
+  assert.equal(list.children[0].className, 'partial');
   assert.equal(list.children[1].children[1].textContent, 'AI');
   assert.equal(list.children[1].children[2].textContent, 'こんにちは。<img src=x onerror=alert(1)>');
   assert.equal(list.children[1].children[2].children.length, 0); // HTML として挿入しない
-  assert.equal(list.children[2].className, 'partial');
+  assert.equal(list.children[2].children[1].textContent, 'あなた');
+  assert.equal(list.children[2].children[2].textContent, 'こんにちは');
   ui.onPartial({ seg: 2, text: '続けて話しています' }); // AI の番号はマイクの確定番号に使わない
-  assert.equal(list.children[2].textContent, '続けて話しています');
+  assert.equal(list.children[0].textContent, '続けて話しています');
 });
 
 test('new AI turns and epochs get separate rows; reconnect never appends to the previous session', async () => {
@@ -147,5 +153,5 @@ test('new AI turns and epochs get separate rows; reconnect never appends to the 
   ui.onText({ epoch: 1, utterance_id: 2, text: '割り込み後。' });
   ui.onOpen();
   ui.onText({ epoch: 1, utterance_id: 2, text: '再接続後。' });
-  assert.deepEqual(list.children.map(li => li.children[2].textContent), ['最初。', '次。', '割り込み後。', '再接続後。']);
+  assert.deepEqual(list.children.map(li => li.children[2].textContent), ['再接続後。', '割り込み後。', '次。', '最初。']);
 });
