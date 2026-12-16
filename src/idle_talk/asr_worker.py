@@ -1,6 +1,6 @@
 """ASR ワーカー (設計書 12.1)。req 検証・ハルシネーション除外・HTTP ハンドラ・認識エンジン呼び出し。
 
-エンジンは [asr].engine で選ぶ。reazon (既定) は ReazonSpeech を sherpa-onnx で CPU 実行し、
+エンジンは [asr].engine で選ぶ。reazon (既定) は ReazonSpeech を、kanaria は Kanaria v1.0 を sherpa-onnx で CPU 実行し、
 haas は Haas-ja-v1.0 を onnxruntime で GPU ([asr].gpu) 実行する (idle_talk.haas_onnx)。
 cohere は Cohere Transcribe 2 を transformers で GPU ([asr].gpu) 実行する (torch が要るので [asr].python で venv を指せる)。
 どちらも faster-whisper と同じ形のセグメント (text / no_speech_prob / compression_ratio) を返す。
@@ -198,7 +198,15 @@ def load_cohere_model(asr: Asr) -> HaasModel:
     return HaasModel(recognize)
 
 
-_LOADERS = {"reazon": load_reazon_model, "haas": load_haas_model, "whisper": lambda asr: load_whisper_model(),
+def load_kanaria_model(asr: Asr) -> ReazonModel:
+    """Kanaria v1.0 ([asr].kanaria_dir) を ReazonSpeech と同じ sherpa-onnx の transducer で読み込む。
+
+    予測ネットワークの初期文脈は sherpa-onnx の [blank, blank] (公式の推論コードは [-1, 0]) だが、TV 80 クリップの CER は同じだった
+    (docs/research/2026-12-16-kanaria-ja.md)。"""
+    return load_reazon_model(asr._replace(model_dir=asr.kanaria_dir))
+
+
+_LOADERS = {"reazon": load_reazon_model, "kanaria": load_kanaria_model, "haas": load_haas_model, "whisper": lambda asr: load_whisper_model(),
             "cohere": load_cohere_model}
 
 
@@ -207,11 +215,12 @@ def load_asr_model(asr: Asr):
 
 
 _INSTALL_HINT = {"reazon": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
+                 "kanaria": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "haas": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
                  "whisper": "faster_whisper is not installed ({e}); pip install faster-whisper",
                  "cohere": "torch / transformers is not installed ({e}); pip install torch \"transformers[audio]>=5.27\" "
                            "(または [asr].python に入れた venv の python を書く)"}
-_MODEL_KEY = {"reazon": "model_dir", "haas": "haas_dir", "whisper": "model_dir", "cohere": "cohere_model"}
+_MODEL_KEY = {"reazon": "model_dir", "kanaria": "kanaria_dir", "haas": "haas_dir", "whisper": "model_dir", "cohere": "cohere_model"}
 
 
 def make_transcribe(model, cfg: Config | None = None) -> Callable[[int, str], dict]:

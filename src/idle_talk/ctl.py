@@ -8,7 +8,7 @@ asr_worker と main をバックグラウンドで起動し、出力は data_dir
 STOP_TIMEOUT_S 内に終わらなければ強制終了する。asr_worker は保存する状態が無いので即終了する。
 memories は話者の記憶、knowledge は全員の共有知識の一覧表示と削除 (--delete ID / --clear)。起動中でも使える (WAL)。
 speakers は覚えた声 (話者識別、設計書 6.4) の一覧表示と削除 (--delete ID / --clear)。起動中の削除は再起動後に効く。
-asr は音声認識のエンジンの表示と切り換え (asr reazon / asr haas)。設定ファイルの [asr].engine を書き換え、
+asr は音声認識のエンジンの表示と切り換え (asr reazon / asr kanaria / asr haas)。設定ファイルの [asr].engine を書き換え、
 asr_worker だけを再起動する (会話・LLM は止めない。再起動中の数秒は認識できない)。
 """
 from __future__ import annotations

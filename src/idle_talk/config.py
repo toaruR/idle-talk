@@ -308,7 +308,7 @@ def load_search(path: str | Path = SETTINGS_FILE) -> Search:
 
 class Asr(NamedTuple):
     """[asr]: 音声認識のエンジン。reazon は ReazonSpeech (sherpa-onnx, CPU)、haas は Haas-ja-v1.0 (onnxruntime, GPU)、
-    whisper は faster-whisper small (GPU)、cohere は Cohere Transcribe 2 (transformers + torch、GPU)。"""
+    kanaria は Kanaria v1.0 (sherpa-onnx, CPU。ReazonSpeech と同じ読み込み)、whisper は faster-whisper small (GPU)、cohere は Cohere Transcribe 2 (transformers + torch、GPU)。"""
     engine: str = "reazon"
     model_dir: str = "data/models/reazonspeech"  # reazon の encoder/decoder/joiner*.onnx と tokens.txt
     threads: int = 2  # reazon の CPU スレッド数 (AivisSpeech・話者識別と CPU を分け合う)
@@ -316,13 +316,14 @@ class Asr(NamedTuple):
     # ReazonSpeech は食器・咳を「はい」「誰」「ハハ」と聞き違えるが、音では本物の返事と見分けられなかった (2026-10-15)
     short_chars: int = 2  # 0 で無効
     short_reply_s: int = 20  # 0 なら AI の声の最中も含めて常に捨てる
+    kanaria_dir: str = "data/models/kanaria"  # kanaria の encoder/decoder/joiner*.onnx と tokens.txt (Parakeet-Inc/kanaria v1.0)
     haas_dir: str = "data/models/haas-ja"  # haas のモデル (tools/haas_export_onnx.py の出力)
     gpu: int = 0  # haas のエンコーダ・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU
     cohere_model: str = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere の Hugging Face のモデル (2B は CohereLabs/cohere-transcribe-2.0)
     python: str = ""  # asr_worker を動かす Python (torch の入った venv 等)。空なら idle-talk と同じ Python
 
 
-ASR_ENGINES = ("reazon", "haas", "whisper", "cohere")
+ASR_ENGINES = ("reazon", "kanaria", "haas", "whisper", "cohere")
 
 
 def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
@@ -330,7 +331,7 @@ def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
     raw = _read_section(path, "asr", Asr._fields)
     if "engine" in raw and raw["engine"] not in ASR_ENGINES:
         raise ValueError(f"[asr].engine must be one of {list(ASR_ENGINES)}: {raw['engine']!r}")
-    for k in ("model_dir", "haas_dir", "cohere_model"):
+    for k in ("model_dir", "kanaria_dir", "haas_dir", "cohere_model"):
         if k in raw and (type(raw[k]) is not str or not raw[k]):
             raise ValueError(f"[asr].{k} must be a non-empty string: {raw[k]!r}")
     if "python" in raw and type(raw["python"]) is not str:

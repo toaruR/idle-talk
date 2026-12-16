@@ -109,6 +109,32 @@ def test_haas_missing_model_dir_exits_nonzero(monkeypatch, capsys, tmp_path):
     assert rc != 0 and "haas_dir" in capsys.readouterr().err
 
 
+def test_kanaria_missing_model_dir_exits_nonzero(monkeypatch, capsys, tmp_path):
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(OfflineRecognizer=None))
+    f = tmp_path / "s.toml"
+    f.write_text(f'[asr]\nengine = "kanaria"\nkanaria_dir = "{(tmp_path / "none").as_posix()}"\n', encoding="utf-8")
+    rc = asr_worker.main(["--config", str(f), "--port", "0"],
+                         run=lambda s: (_ for _ in ()).throw(AssertionError("served")))
+    assert rc != 0 and "kanaria_dir" in capsys.readouterr().err
+
+
+def test_kanaria_loads_from_kanaria_dir(monkeypatch, tmp_path):
+    for k in ("encoder.q8", "decoder", "joiner"):
+        (tmp_path / f"{k}.onnx").write_bytes(b"")
+    got = {}
+
+    def from_transducer(**kw):
+        got.update(kw)
+        return FakeRecognizer([])
+
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(
+        OfflineRecognizer=SimpleNamespace(from_transducer=from_transducer)))
+    m = asr_worker.load_asr_model(Asr(engine="kanaria", kanaria_dir=str(tmp_path), model_dir="unused", threads=3))
+    assert isinstance(m, asr_worker.ReazonModel)
+    assert got["encoder"] == str(tmp_path / "encoder.q8.onnx") and got["tokens"] == str(tmp_path / "tokens.txt")
+    assert got["num_threads"] == 3
+
+
 def test_haas_model_filters_noise_and_splits_long_audio():
     seen = []
 

@@ -4,6 +4,7 @@ python tools/asr_bench.py [--wavs data/asr_bench] [--reazon-dir data/models/reaz
 入力は tools/asr_record.py が作る <wavs>/<id>.wav と <wavs>/refs.tsv。
 - whisper: idle_talk.asr_worker の WhisperModel("small", cuda, float16) + transcribe_pcm (幻聴フィルタ込み)
 - reazon : sherpa-onnx OfflineRecognizer (transducer, greedy)。<reazon-dir> の encoder/decoder/joiner*.onnx と tokens.txt
+- kanaria: Kanaria v1.0 (Parakeet-Inc/kanaria、RNN-T 262M、encoder.q8.onnx) を reazon と同じ sherpa-onnx で。<kanaria-dir>
 - haas   : 本番の asr_worker と同じ Haas-ja-v1.0 (onnxruntime、GPU は --gpu)
 - cohere / cohere-nano : Cohere Transcribe 2 (2B / 450M、transformers>=5.27 + torch、GPU は --gpu、bf16)。
   本番の ChunkedModel に包み、reazon と同じ物音除外・幻聴除外を通す
@@ -167,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wavs", type=Path, default=ROOT / "data/asr_bench")
     p.add_argument("--reazon-dir", type=Path, default=ROOT / "data/models/reazonspeech")
     p.add_argument("--threads", type=int, default=2, help="sherpa-onnx の CPU スレッド数 (話者識別と同じ 2 が既定)")
-    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,haas,cohere,cohere-nano から")
+    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,cohere,cohere-nano から")
+    p.add_argument("--kanaria-dir", type=Path, default=ROOT / "data/models/kanaria")
     p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
     p.add_argument("--gpu", type=int, default=0, help="haas / cohere の GPU 番号 (-1 で CPU)")
     p.add_argument("--out", type=Path, help="結果の CSV (既定 <wavs>/results.csv)")
@@ -176,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         import torch  # noqa: F401  onnxruntime-gpu (haas) が先に別版の cuDNN を読むと torch の読み込みが WinError 127 で落ちる
     clips = load_clips(args.wavs)
     loaders = {"whisper": make_whisper, "reazon": lambda: make_reazon(args.reazon_dir, args.threads),
+               "kanaria": lambda: make_reazon(args.kanaria_dir, args.threads),
                "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
     loaders.update({k: (lambda m=m: make_cohere(m, args.gpu)) for k, m in COHERE_MODELS.items()})
     results = {e: bench(e, loaders[e], clips) for e in args.engines.split(",")}

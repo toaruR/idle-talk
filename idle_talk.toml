@@ -10,14 +10,17 @@ web = 8000   # web/ の配信 (main が起動。ブラウザは http://127.0.0.1
 [asr]
 # 音声認識のエンジン。idle-talk.cmd asr reazon / idle-talk.cmd asr haas で、会話を止めずに切り換えられる。
 #   reazon = ReazonSpeech (CPU。pip install sherpa-onnx とモデルが要る)
+#   kanaria = Kanaria v1.0 (CPU。reazon と同じ sherpa-onnx。会話の発話の頭「えっと」「今日さ」を落としにくい。
+#            docs/research/2026-12-16-kanaria-ja.md)
 #   haas   = Haas-ja-v1.0 (GPU。ReazonSpeech より誤りが少なく、感情のこもった声や文頭の「はぁ？」「えー」を落としにくい。
 #            pip install onnxruntime-gpu と、tools/haas_export_onnx.py で書き出したモデルが要る。docs/research/2026-10-31-asr-comparison-haas-ja.md)
 #   whisper = faster-whisper small (GPU0)
 #   cohere = Cohere Transcribe 2 (GPU。Hugging Face から初回に自動で取得。torch と transformers>=5.27 が要るので、
 #            それを入れた venv の python を下の python に書く。docs/research/2026-12-13-cohere-transcribe-2-ja.md)
 # このファイルを手で変えたら idle-talk.cmd restart。
-engine = "cohere"
+engine = "kanaria"
 model_dir = "data/models/reazonspeech"  # reazon のモデル (sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01, Apache-2.0)
+kanaria_dir = "data/models/kanaria"  # kanaria のモデル (Parakeet-Inc/kanaria v1.0 の encoder.q8/decoder/joiner.onnx と tokens.txt, Apache-2.0)
 threads = 2           # reazon の CPU スレッド数 (1〜32)。AivisSpeech の声が遅れるなら下げる。haas を CPU で動かすときにも使う
 haas_dir = "data/models/haas-ja"  # haas のモデル (Haas-ja-v1.0 を ONNX にしたもの, Apache-2.0)
 gpu = 0               # haas・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。重みだけで VRAM 約 2.4GB
