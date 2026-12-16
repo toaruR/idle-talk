@@ -13,7 +13,7 @@ from collections.abc import Callable
 from difflib import SequenceMatcher
 
 from .config import Drama
-from .vad import BYTES_PER_MS, SPEECH_END, SPEECH_START, Vad, rms
+from .vad import BYTES_PER_MS, FRAME_MS, SPEECH_END, SPEECH_START, Vad, rms
 
 # マイクの認識結果のうち、これだけの割合 (かつ ECHO_MIN_CHARS 字以上) が直近の台詞と連続して一致したら回り込みとみなす
 ECHO_RATIO = 0.6
@@ -105,6 +105,9 @@ def is_ai_voice(line: str, ai_text: str) -> bool:
     return sum(b.size for b in blocks if b.size >= SELF_BLOCK) >= SELF_RATIO * len(heard)
 
 
+DRAMA_PRE_ROLL_MS = 300  # 開始判定より前の音も ASR に渡す長さ (ingress.PRE_ROLL_MS と同じ。台詞の出だしの子音・小声)
+
+
 class DramaListener:
     def __init__(self, settings: Drama, vad: Vad, min_seg_ms: int = 200,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -114,6 +117,11 @@ class DramaListener:
         self.clock = clock
         self.lines: deque[tuple[float, str]] = deque()  # (認識した時刻, 台詞)
         self._buf: bytearray | None = None
+        # 開始の判定までの onset_frames - 1 フレームは区間に含め、さらに前の DRAMA_PRE_ROLL_MS は認識に渡す音にだけ足す
+        # (区間の長さ・min_seg_ms には数えない)。足さないと台詞の頭の約 0.5 秒が欠けた (2026-12-16)
+        self._onset_head = getattr(vad, "onset_frames", 1) - 1
+        self._pre: deque[bytes] = deque(maxlen=self._onset_head + DRAMA_PRE_ROLL_MS // FRAME_MS)
+        self._lead = b""
         self._last_end: float | None = None  # 最後の音声区間が終わった時刻
         self._last_react = clock()
         self._new_chars = 0  # 前の一言から溜まった台詞の字数
@@ -134,16 +142,24 @@ class DramaListener:
             self._loud_at = self.clock()
         ev = self.vad.process(frame)
         if ev == SPEECH_START:
-            self._buf = bytearray(frame)
+            pre = list(self._pre)
+            k = max(0, len(pre) - self._onset_head)
+            self._lead = b"".join(pre[:k])
+            self._buf = bytearray(b"".join(pre[k:]) + frame)
+            self._pre.clear()
         elif ev == SPEECH_END and self._buf is not None:
             pcm = bytes(self._buf[: len(self._buf) - len(frame)])
+            lead, self._lead = self._lead, b""
             self._buf, self._last_end = None, self.clock()
             self.closed += 1
-            return pcm if len(pcm) // BYTES_PER_MS >= self.min_seg_ms else None
+            return lead + pcm if len(pcm) // BYTES_PER_MS >= self.min_seg_ms else None
+        elif self._buf is None:
+            self._pre.append(frame)
         if self._buf is not None and len(self._buf) >= self.s.max_seg_s * 1000 * BYTES_PER_MS:
             pcm, self._buf = bytes(self._buf), bytearray()  # BGM 等で終わらない区間: 切って認識に回し、続きを溜める
+            lead, self._lead = self._lead, b""
             self.closed += 1
-            return pcm
+            return lead + pcm
         return None
 
     def sounding(self) -> bool:

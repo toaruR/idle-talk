@@ -54,9 +54,24 @@ def test_segments_and_max_seg_split():
     clock.advance(1)
     assert dl.quiet_ms() == 1000
     segs = feed(dl, [LOUD] * 200)  # 4s 鳴りっぱなし: max_seg_s (3s) で切る
-    assert len(segs) == 1 and len(segs[0]) == 3 * 1000 * 32
+    assert len(segs) == 1 and len(segs[0]) == 3 * 1000 * 32 + 2 * len(QUIET)  # 頭に前の無音 2 フレーム (pre-roll)
     assert dl.quiet_ms() == 0.0  # 区間の途中
     assert feed(dl, [LOUD] * 3 + [QUIET] * 1) == []
+
+
+def test_segment_keeps_onset_and_pre_roll():
+    """開始の判定までのフレームと、その前の 300ms も認識に渡す (台詞の頭が欠けないように)。"""
+    from idle_talk.drama import DRAMA_PRE_ROLL_MS
+
+    dl = DramaListener(SETTINGS, EnergyVad(onset_frames=5), 200, FakeClock())
+    soft = b"\x10\x00" * 320  # 閾値に届かない出だし
+    segs = feed(dl, [QUIET] * 30 + [soft] * 5 + [LOUD] * 20 + [QUIET] * 12)
+    pre = DRAMA_PRE_ROLL_MS // 20
+    assert len(segs) == 1
+    assert segs[0][: pre * 640] == b"".join(([QUIET] * 30 + [soft] * 5)[-pre:])
+    assert segs[0][pre * 640:].startswith(LOUD * 20)
+    short = DramaListener(SETTINGS, EnergyVad(onset_frames=5), 400, FakeClock())
+    assert feed(short, [QUIET] * 30 + [LOUD] * 8 + [QUIET] * 12) == []  # pre-roll は min_seg_ms に数えない
 
 
 def test_short_segment_dropped():
