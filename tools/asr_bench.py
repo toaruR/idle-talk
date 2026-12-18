@@ -8,10 +8,10 @@ python tools/asr_bench.py [--wavs data/asr_bench] [--reazon-dir data/models/reaz
   --kanaria-provider cuda なら sherpa-onnx の CUDA 版 (k2-fsa の +cuda の wheel) で GPU に載せる。<kanaria-dir> に encoder*.onnx が
   1 つ (FP32 の encoder.onnx か q8) だけのフォルダを渡すと、どちらを使うか選べる
 - haas   : 本番の asr_worker と同じ Haas-ja-v1.0 (onnxruntime、GPU は --gpu)
-- haas15 / haas15-intended : Haas-ja-v1.5 の公式 ONNX 版 (third-intelligence/Haas-ja-v1.5-ONNX の int8 か fp16)。
-  推論は Haas-ASR リポジトリの ondevice.onnx.run.OnnxTranscriber (onnxruntime + numpy)。--haas15-code にその checkout、
-  --haas15-dir にモデルのフォルダ、--haas15-provider に cpu / cuda / dml。CPU スレッドは --threads。
-  haas15 は既定の verbatim (言い淀みも書く)、haas15-intended は言い淀み・言い直しを除いた書き方。本番の ChunkedModel に包む
+- haas15 / haas15-intended : Haas-ja-v1.5 の公式 ONNX 版 (third-intelligence/Haas-ja-v1.5-ONNX の fp16 か int8)。
+  本番の asr_worker.load_haas15_model (同梱の idle_talk.haas_asr) で。--haas15-dir にモデルのフォルダ、GPU は --gpu (-1 で CPU)。
+  haas15 は既定の verbatim (言い淀みも書く)、haas15-intended は言い淀み・言い直しを除いた書き方
+numpy のスレッド数は本番の asr_worker と同じく --threads に絞る (OMP_NUM_THREADS 等が既にあればそれを使う)。
 - cohere / cohere-nano : Cohere Transcribe 2 (2B / 450M、transformers>=5.27 + torch、GPU は --gpu、bf16)。
   本番の ChunkedModel に包み、reazon と同じ物音除外・幻聴除外を通す
 CER は NFKC + 句読点・空白除去 + 漢数字→算用数字の後の文字単位編集距離 / 正解文字数 (全体)。正解が空の録音は「出力文字数」を幻聴として数える。
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import statistics
 import sys
@@ -29,7 +30,20 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
+
+def _threads_arg(argv: list[str]) -> str:
+    for i, a in enumerate(argv):
+        if a.startswith("--threads="):
+            return a.split("=", 1)[1]
+        if a == "--threads" and i + 1 < len(argv):
+            return argv[i + 1]
+    return "2"
+
+
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # numpy を読む前に (asr_worker.limit_blas_threads と同じ)
+    os.environ.setdefault(_k, _threads_arg(sys.argv[1:]))
+
+import numpy as np  # noqa: E402
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,16 +139,12 @@ def make_haas(haas_dir: Path, gpu: int, threads: int) -> Callable[[np.ndarray], 
     return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
-def make_haas15(code: Path, model_dir: Path, provider: str, threads: int, mode: str) -> Callable[[np.ndarray], str]:
-    from idle_talk.asr_worker import HaasModel, transcribe_pcm
+def make_haas15(model_dir: Path, gpu: int, threads: int, mode: str) -> Callable[[np.ndarray], str]:
+    from idle_talk.asr_worker import load_haas15_model, transcribe_pcm
+    from idle_talk.config import Asr
 
-    sys.path.insert(0, str(code))
-    from ondevice.onnx.run import OnnxTranscriber
-
-    asr = OnnxTranscriber(model_dir, provider=provider, threads=threads)
-    print(f"haas15: {model_dir.name} providers={asr.providers} mode={mode}", file=sys.stderr)
-    wrapped = HaasModel(lambda a: asr.transcribe(np.ascontiguousarray(a, np.float32), mode=mode))
-    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, wrapped))
+    model = load_haas15_model(Asr(engine="haas15", haas15_dir=str(model_dir), gpu=gpu, threads=threads), mode)
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
 COHERE_MODELS = {"cohere": "CohereLabs/cohere-transcribe-2.0", "cohere-nano": "CohereLabs/cohere-transcribe-2.0-nano"}
@@ -206,12 +216,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--kanaria-dir", type=Path, default=ROOT / "data/models/kanaria")
     p.add_argument("--kanaria-provider", default="cpu", help="kanaria の実行先 (cpu / cuda。cuda は sherpa-onnx の CUDA 版が要る)")
     p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
-    p.add_argument("--haas15-code", type=Path, default=ROOT / ".cache/Haas-ASR", help="Haas-ASR リポジトリの checkout")
-    p.add_argument("--haas15-dir", type=Path, default=ROOT / "data/models/haas-ja-v1.5/Haas-ja-v1.5-int8")
-    p.add_argument("--haas15-provider", default="cpu", help="haas15 の実行先 (cpu / cuda / dml / auto)")
-    p.add_argument("--gpu", type=int, default=0, help="haas / cohere の GPU 番号 (-1 で CPU)")
+    p.add_argument("--haas15-dir", type=Path, default=ROOT / "data/models/haas-ja-v1.5-fp16")
+    p.add_argument("--gpu", type=int, default=0, help="haas / haas15 / cohere の GPU 番号 (-1 で CPU)")
     p.add_argument("--out", type=Path, help="結果の CSV (既定 <wavs>/results.csv)")
     args = p.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # Windows の cp932 では ✗ 等が書けず落ちる
     if any(e in COHERE_MODELS for e in args.engines.split(",")):
         import torch  # noqa: F401  onnxruntime-gpu (haas) が先に別版の cuDNN を読むと torch の読み込みが WinError 127 で落ちる
     clips = load_clips(args.wavs)
@@ -219,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
                "kanaria": lambda: make_kanaria(args.kanaria_dir, args.threads, args.kanaria_provider),
                "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
     for k, mode in (("haas15", "verbatim"), ("haas15-intended", "intended")):
-        loaders[k] = lambda mode=mode: make_haas15(args.haas15_code, args.haas15_dir, args.haas15_provider, args.threads, mode)
+        loaders[k] = lambda mode=mode: make_haas15(args.haas15_dir, args.gpu, args.threads, mode)
     loaders.update({k: (lambda m=m: make_cohere(m, args.gpu)) for k, m in COHERE_MODELS.items()})
     results = {e: bench(e, loaders[e], clips) for e in args.engines.split(",")}
     with open(args.out or args.wavs / "results.csv", "w", encoding="utf-8-sig", newline="") as f:

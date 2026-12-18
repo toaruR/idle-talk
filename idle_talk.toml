@@ -14,6 +14,8 @@ web = 8000   # web/ の配信 (main が起動。ブラウザは http://127.0.0.1
 #            docs/research/2026-12-16-kanaria-ja.md)
 #   haas   = Haas-ja-v1.0 (GPU。ReazonSpeech より誤りが少なく、感情のこもった声や文頭の「はぁ？」「えー」を落としにくい。
 #            pip install onnxruntime-gpu と、tools/haas_export_onnx.py で書き出したモデルが要る。docs/research/2026-10-31-asr-comparison-haas-ja.md)
+#   haas15 = Haas-ja-v1.5 (GPU。公式 ONNX 版の fp16。会話で kanaria より誤りが約 2 割少なく速い。VRAM 約 3.1GB。
+#            pip install onnxruntime-gpu と、haas15_dir のモデルが要る。docs/research/2026-12-18-haas-ja-v1.5.md)
 #   whisper = faster-whisper small (GPU0)
 #   cohere = Cohere Transcribe 2 (GPU。Hugging Face から初回に自動で取得。torch と transformers>=5.27 が要るので、
 #            それを入れた venv の python を下の python に書く。docs/research/2026-12-13-cohere-transcribe-2-ja.md)
@@ -21,9 +23,10 @@ web = 8000   # web/ の配信 (main が起動。ブラウザは http://127.0.0.1
 engine = "kanaria"
 model_dir = "data/models/reazonspeech"  # reazon のモデル (sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01, Apache-2.0)
 kanaria_dir = "data/models/kanaria"  # kanaria のモデル (Parakeet-Inc/kanaria v1.0 の encoder.q8/decoder/joiner.onnx と tokens.txt, Apache-2.0)
-threads = 2           # reazon の CPU スレッド数 (1〜32)。AivisSpeech の声が遅れるなら下げる。haas を CPU で動かすときにも使う
+threads = 2           # reazon の CPU スレッド数 (1〜32)。AivisSpeech の声が遅れるなら下げる。haas・haas15 の numpy のスレッド数にも使う
 haas_dir = "data/models/haas-ja"  # haas のモデル (Haas-ja-v1.0 を ONNX にしたもの, Apache-2.0)
-gpu = 0               # haas・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。重みだけで VRAM 約 2.4GB
+haas15_dir = "data/models/haas-ja-v1.5-fp16"  # haas15 のモデル (third-intelligence/Haas-ja-v1.5-ONNX の Haas-ja-v1.5-fp16, Apache-2.0)
+gpu = 0               # haas・haas15・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。haas は重みだけで VRAM 約 2.4GB
 cohere_model = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere のモデル (Nano 450M・VRAM 約 1GB / 2B は CohereLabs/cohere-transcribe-2.0・約 4GB)
 python = ".cache/cohere-venv/Scripts/python.exe"  # asr_worker を動かす Python。空なら idle-talk と同じ Python
 # 食器の音・咳などを「はい」「誰」「ハハ」と聞き違える対策: short_chars 字以下の認識結果は、

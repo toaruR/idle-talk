@@ -2,6 +2,7 @@
 
 エンジンは [asr].engine で選ぶ。reazon (既定) は ReazonSpeech を、kanaria は Kanaria v1.0 を sherpa-onnx で CPU 実行し、
 haas は Haas-ja-v1.0 を onnxruntime で GPU ([asr].gpu) 実行する (idle_talk.haas_onnx)。
+haas15 は Haas-ja-v1.5 の公式 ONNX 版を、同梱した Haas-ASR の推論コード (idle_talk.haas_asr) で GPU 実行する。
 cohere は Cohere Transcribe 2 を transformers で GPU ([asr].gpu) 実行する (torch が要るので [asr].python で venv を指せる)。
 どちらも faster-whisper と同じ形のセグメント (text / no_speech_prob / compression_ratio) を返す。
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import zlib
@@ -206,8 +208,40 @@ def load_kanaria_model(asr: Asr) -> ReazonModel:
     return load_reazon_model(asr._replace(model_dir=asr.kanaria_dir))
 
 
-_LOADERS = {"reazon": load_reazon_model, "kanaria": load_kanaria_model, "haas": load_haas_model, "whisper": lambda asr: load_whisper_model(),
-            "cohere": load_cohere_model}
+def load_haas15_model(asr: Asr, mode: str = "verbatim") -> HaasModel:
+    """Haas-ja-v1.5 の公式 ONNX 版 ([asr].haas15_dir) を読み込む (onnxruntime 未導入なら ImportError、モデルが無ければ FileNotFoundError)。
+
+    推論は Haas-ASR (b4c7a4f) の OnnxTranscriber (idle_talk.haas_asr、onnxruntime + numpy)。mode は verbatim (言い淀みも書く) か
+    intended (言い淀み・言い直しを除く。tools/asr_bench.py の比較用)。
+    GPU の選び方は haas と同じ (CUDA → DirectML → CPU)。fp16 のフォルダを GPU で使う想定で、int8 は CUDA だと CPU より遅い
+    (docs/research/2026-12-18-haas-ja-v1.5.md)。読み込み後に 1 秒の無音を 1 回認識しておく。"""
+    import numpy as np
+    import onnxruntime as ort
+
+    from .haas_onnx import _providers
+
+    d = Path(asr.haas15_dir)
+    if not (d / "config.json").is_file():
+        raise FileNotFoundError(f"{d} に Haas-ja-v1.5 のモデル (config.json など) がありません")
+    providers = _providers(asr.gpu, ort.get_available_providers())
+    if providers[0][0] == "CUDAExecutionProvider" and hasattr(ort, "preload_dlls"):
+        try:  # pip の onnxruntime-gpu[cuda,cudnn] で入れた CUDA / cuDNN を読む (呼ばないと Linux では黙って CPU で動いた)
+            ort.preload_dlls()
+        except Exception:  # noqa: BLE001 (読めなくても、システムの CUDA があれば動く)
+            pass
+    from .haas_asr.ondevice.onnx.run import OnnxTranscriber
+
+    asr15 = OnnxTranscriber(d, provider="cpu", threads=asr.threads)
+    asr15.providers = providers  # エンコーダは最初の認識で作られるので、ここで GPU (device_id) を指定する
+    rec = HaasModel(lambda a: asr15.transcribe(np.ascontiguousarray(a, np.float32), mode=mode))
+    rec.recognize(np.zeros(HaasModel.RATE, np.float32))
+    used = asr15._get_encoder().get_providers()[0]
+    print(f"asr_worker: haas15 on {used} ({d.name}, {mode})", file=sys.stderr)
+    return rec
+
+
+_LOADERS = {"reazon": load_reazon_model, "kanaria": load_kanaria_model, "haas": load_haas_model, "haas15": load_haas15_model,
+            "whisper": lambda asr: load_whisper_model(), "cohere": load_cohere_model}
 
 
 def load_asr_model(asr: Asr):
@@ -217,10 +251,22 @@ def load_asr_model(asr: Asr):
 _INSTALL_HINT = {"reazon": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "kanaria": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "haas": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
+                 "haas15": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
                  "whisper": "faster_whisper is not installed ({e}); pip install faster-whisper",
                  "cohere": "torch / transformers is not installed ({e}); pip install torch \"transformers[audio]>=5.27\" "
                            "(または [asr].python に入れた venv の python を書く)"}
-_MODEL_KEY = {"reazon": "model_dir", "kanaria": "kanaria_dir", "haas": "haas_dir", "whisper": "model_dir", "cohere": "cohere_model"}
+_MODEL_KEY = {"reazon": "model_dir", "kanaria": "kanaria_dir", "haas": "haas_dir", "haas15": "haas15_dir", "whisper": "model_dir",
+              "cohere": "cohere_model"}
+BLAS_THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+
+
+def limit_blas_threads(threads: int, environ=os.environ) -> None:
+    """numpy (OpenBLAS / MKL) のスレッド数を [asr].threads にする。numpy を読む前に呼ぶ。既に環境変数があればそれを使う。
+
+    haas・haas15 は予測ネットワークとメル変換を numpy で回す。絞らないと OpenBLAS が全コアのスレッドを立てて取り合い、
+    遅延が 2〜5 倍になった (docs/research/2026-12-18-haas-ja-v1.5.md)。onnxruntime のスレッド数 (threads) とは別。"""
+    for k in BLAS_THREAD_VARS:
+        environ.setdefault(k, str(threads))
 
 
 def make_transcribe(model, cfg: Config | None = None) -> Callable[[int, str], dict]:
@@ -254,6 +300,7 @@ def main(argv: list[str] | None = None, load_model: Callable[[], object] | None 
     args = p.parse_args(argv)
     port = load_ports(args.config).asr if args.port is None else args.port
     asr = load_asr(args.config)
+    limit_blas_threads(asr.threads)
     lock = acquire_or_exit(args.pid_file) if args.pid_file else None
     try:
         try:
