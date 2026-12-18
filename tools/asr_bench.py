@@ -4,7 +4,9 @@ python tools/asr_bench.py [--wavs data/asr_bench] [--reazon-dir data/models/reaz
 入力は tools/asr_record.py が作る <wavs>/<id>.wav と <wavs>/refs.tsv。
 - whisper: idle_talk.asr_worker の WhisperModel("small", cuda, float16) + transcribe_pcm (幻聴フィルタ込み)
 - reazon : sherpa-onnx OfflineRecognizer (transducer, greedy)。<reazon-dir> の encoder/decoder/joiner*.onnx と tokens.txt
-- kanaria: Kanaria v1.0 (Parakeet-Inc/kanaria、RNN-T 262M、encoder.q8.onnx) を reazon と同じ sherpa-onnx で。<kanaria-dir>
+- kanaria: Kanaria v1.0 (Parakeet-Inc/kanaria、RNN-T 262M、encoder.q8.onnx) を reazon と同じ sherpa-onnx で。<kanaria-dir>。
+  --kanaria-provider cuda なら sherpa-onnx の CUDA 版 (k2-fsa の +cuda の wheel) で GPU に載せる。<kanaria-dir> に encoder*.onnx が
+  1 つ (FP32 の encoder.onnx か q8) だけのフォルダを渡すと、どちらを使うか選べる
 - haas   : 本番の asr_worker と同じ Haas-ja-v1.0 (onnxruntime、GPU は --gpu)
 - haas15 / haas15-intended : Haas-ja-v1.5 の公式 ONNX 版 (third-intelligence/Haas-ja-v1.5-ONNX の int8 か fp16)。
   推論は Haas-ASR リポジトリの ondevice.onnx.run.OnnxTranscriber (onnxruntime + numpy)。--haas15-code にその checkout、
@@ -99,6 +101,22 @@ def make_reazon(model_dir: Path, threads: int) -> Callable[[np.ndarray], str]:
     return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
+def make_kanaria(model_dir: Path, threads: int, provider: str) -> Callable[[np.ndarray], str]:
+    """make_reazon と同じ読み込み・物音除外・幻聴除外で、sherpa-onnx の provider (cpu / cuda) を選ぶ。"""
+    if provider == "cpu":
+        return make_reazon(model_dir, threads)
+    import sherpa_onnx
+
+    from idle_talk.asr_worker import ReazonModel, _pick_onnx, transcribe_pcm
+
+    files = {k: _pick_onnx(model_dir, k) for k in ("encoder", "decoder", "joiner")}
+    print(f"kanaria: {Path(files['encoder']).name} provider={provider}", file=sys.stderr)
+    model = ReazonModel(sherpa_onnx.OfflineRecognizer.from_transducer(
+        **files, tokens=str(model_dir / "tokens.txt"), num_threads=threads, sample_rate=ReazonModel.RATE,
+        feature_dim=80, decoding_method="greedy_search", provider=provider))
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
+
+
 def make_haas(haas_dir: Path, gpu: int, threads: int) -> Callable[[np.ndarray], str]:
     from idle_talk.asr_worker import load_haas_model, transcribe_pcm
     from idle_talk.config import Asr
@@ -186,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threads", type=int, default=2, help="sherpa-onnx の CPU スレッド数 (話者識別と同じ 2 が既定)")
     p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,haas15,haas15-intended,cohere,cohere-nano から")
     p.add_argument("--kanaria-dir", type=Path, default=ROOT / "data/models/kanaria")
+    p.add_argument("--kanaria-provider", default="cpu", help="kanaria の実行先 (cpu / cuda。cuda は sherpa-onnx の CUDA 版が要る)")
     p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
     p.add_argument("--haas15-code", type=Path, default=ROOT / ".cache/Haas-ASR", help="Haas-ASR リポジトリの checkout")
     p.add_argument("--haas15-dir", type=Path, default=ROOT / "data/models/haas-ja-v1.5/Haas-ja-v1.5-int8")
@@ -197,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         import torch  # noqa: F401  onnxruntime-gpu (haas) が先に別版の cuDNN を読むと torch の読み込みが WinError 127 で落ちる
     clips = load_clips(args.wavs)
     loaders = {"whisper": make_whisper, "reazon": lambda: make_reazon(args.reazon_dir, args.threads),
-               "kanaria": lambda: make_reazon(args.kanaria_dir, args.threads),
+               "kanaria": lambda: make_kanaria(args.kanaria_dir, args.threads, args.kanaria_provider),
                "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
     for k, mode in (("haas15", "verbatim"), ("haas15-intended", "intended")):
         loaders[k] = lambda mode=mode: make_haas15(args.haas15_code, args.haas15_dir, args.haas15_provider, args.threads, mode)
