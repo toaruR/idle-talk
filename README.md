@@ -70,7 +70,7 @@ Windows PC に常駐して、日本語で気軽に雑談できる音声アプリ
    ```
    `idle_talk.toml` の `[voice_id]` で `on = true` にします。
 
-### 音声認識の切り換え（ReazonSpeech / Haas-ja）
+### 音声認識の切り換え（ReazonSpeech / Kanaria / Haas-ja）
 
 Haas-ja-v1.0 は GPU で動く音声認識です。ReazonSpeech と切り換えて使えます。
 
@@ -100,6 +100,22 @@ Haas-ja-v1.0 は GPU で動く音声認識です。ReazonSpeech と切り換え�
    - 使う GPU は `[asr].gpu`（既定 0、`nvidia-smi` の番号）。重みだけで VRAM を約 2.4GB 使います。
    - 実際に GPU で動いているかは `data/asr_worker.log` の `haas on CUDAExecutionProvider` で確かめられます。
      `CPUExecutionProvider` と出たら GPU 版の onnxruntime が読めていません（CPU でも動きますが、1 発話に 1〜2 秒かかります）。
+
+#### Haas-ja-v1.5（haas15）
+
+[Haas-ja-v1.5 の公式 ONNX 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)を GPU で動かします。
+会話の発話で Kanaria より誤りが約 2 割少なく、1 発話の中央値は約 70ms です（[比較](docs/research/2026-12-18-haas-ja-v1.5.md)）。
+推論コード（[Haas-ASR](https://github.com/third-intelligence/Haas-ASR) の一部、Apache-2.0）は `src/idle_talk/haas_asr/` に同梱しています。
+
+1. 上と同じく GPU 版の onnxruntime を入れる。
+2. モデルの `Haas-ja-v1.5-fp16/` フォルダ（約 1.3GB）を `data/models/haas-ja-v1.5-fp16/` に置く。
+   ```
+   hf download third-intelligence/Haas-ja-v1.5-ONNX --revision c456bae7792f550169e40c6141ce311f112795c7 --include "Haas-ja-v1.5-fp16/*" --local-dir .cache/haas15
+   ```
+   （`.cache/haas15/Haas-ja-v1.5-fp16` の中身を `data/models/haas-ja-v1.5-fp16` に移す）
+3. `idle-talk.cmd asr haas15` で切り換える（`kanaria` で戻す）。VRAM を約 3.1GB 使います。
+   - `data/asr_worker.log` に `haas15 on CUDAExecutionProvider` と出れば GPU で動いています。
+   - `Haas-ja-v1.5-int8` は CPU 向けです（CUDA ではかえって遅い）。CPU で使うなら `haas15_dir` をそのフォルダにして `gpu = -1`。
 
 #### Cohere Transcribe 2（試用）
 

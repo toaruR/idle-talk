@@ -237,3 +237,88 @@ def test_port_from_settings_file_and_cli_override(monkeypatch, tmp_path):
     assert asr_worker.main(["--config", str(f), "--port", "9292"], load_model=lambda: object(),
                            run=lambda s: None) == 0
     assert seen == [9191, 9292]
+
+
+def test_haas15_missing_onnxruntime_exits_nonzero(monkeypatch, capsys, tmp_path):
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    f = tmp_path / "s.toml"
+    f.write_text('[asr]\nengine = "haas15"\n', encoding="utf-8")
+    rc = asr_worker.main(["--config", str(f), "--port", "0"],
+                         run=lambda s: (_ for _ in ()).throw(AssertionError("served")))
+    assert rc != 0 and "onnxruntime is not installed" in capsys.readouterr().err
+
+
+def test_haas15_missing_model_dir_exits_nonzero(monkeypatch, capsys, tmp_path):
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(get_available_providers=lambda: ["CPUExecutionProvider"]))
+    f = tmp_path / "s.toml"
+    f.write_text(f'[asr]\nengine = "haas15"\nhaas15_dir = "{(tmp_path / "none").as_posix()}"\n', encoding="utf-8")
+    rc = asr_worker.main(["--config", str(f), "--port", "0"],
+                         run=lambda s: (_ for _ in ()).throw(AssertionError("served")))
+    assert rc != 0 and "haas15_dir" in capsys.readouterr().err
+
+
+def test_haas15_loads_on_cuda_device_and_warms_up(monkeypatch, tmp_path):
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    preloaded = []
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        preload_dlls=lambda: preloaded.append(1)))
+    made = {}
+
+    class FakeTranscriber:
+        def __init__(self, d, provider, threads):
+            made.update(dir=d, threads=threads, obj=self)
+            self.providers = ["CPUExecutionProvider"]
+            self.calls = []
+
+        def transcribe(self, audio, mode):
+            self.calls.append((len(audio), mode))
+            return "こんにちは。"
+
+        def _get_encoder(self):
+            return SimpleNamespace(get_providers=lambda: [self.providers[0][0]])
+
+    from idle_talk.haas_asr.ondevice.onnx import run as haas15_run
+    monkeypatch.setattr(haas15_run, "OnnxTranscriber", FakeTranscriber)
+    m = asr_worker.load_asr_model(Asr(engine="haas15", haas15_dir=str(tmp_path), gpu=1, threads=3))
+    t = made["obj"]
+    assert preloaded == [1] and made["threads"] == 3 and str(made["dir"]) == str(tmp_path)
+    assert t.providers[0][0] == "CUDAExecutionProvider" and t.providers[0][1]["device_id"] == 1
+    assert t.calls == [(16000, "verbatim")]  # 1 秒の無音でウォームアップ
+    segs, _ = m.transcribe(np.zeros(8000, np.float32))
+    assert [s.text for s in segs] == ["こんにちは。"]
+
+
+def test_haas15_vendored_transcriber_imports():
+    pytest.importorskip("onnxruntime")
+    from idle_talk.haas_asr.ondevice.onnx.run import OnnxTranscriber
+
+    assert callable(OnnxTranscriber.transcribe)
+
+
+def test_limit_blas_threads_sets_defaults_and_keeps_existing():
+    env = {"OPENBLAS_NUM_THREADS": "8"}
+    asr_worker.limit_blas_threads(3, env)
+    assert env == {"OMP_NUM_THREADS": "3", "OPENBLAS_NUM_THREADS": "8", "MKL_NUM_THREADS": "3"}
+
+
+def test_main_limits_blas_threads_to_asr_threads(monkeypatch, tmp_path):
+    for k in asr_worker.BLAS_THREAD_VARS:
+        monkeypatch.setenv(k, "x")  # 試験の後で元に戻すために登録してから消す
+        monkeypatch.delenv(k)
+    monkeypatch.setattr(asr_worker, "make_server", lambda tr, host, port: SimpleNamespace(server_close=lambda: None))
+    f = tmp_path / "s.toml"
+    f.write_text("[asr]\nthreads = 3\n", encoding="utf-8")
+    assert asr_worker.main(["--config", str(f), "--port", "0"], load_model=lambda: object(), run=lambda s: None) == 0
+    import os
+    assert all(os.environ[k] == "3" for k in asr_worker.BLAS_THREAD_VARS)
+
+
+def test_load_asr_haas15_dir(tmp_path):
+    f = tmp_path / "s.toml"
+    assert Asr().haas15_dir == "data/models/haas-ja-v1.5-fp16"
+    f.write_text('[asr]\nengine = "haas15"\nhaas15_dir = "D:/m/h15"\n', encoding="utf-8")
+    assert load_asr(f) == Asr("haas15", haas15_dir="D:/m/h15")
+    f.write_text('[asr]\nhaas15_dir = ""\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_asr(f)
