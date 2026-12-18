@@ -147,6 +147,18 @@ def make_haas15(model_dir: Path, gpu: int, threads: int, mode: str) -> Callable[
     return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
+def make_haas15_fallback(model_dir: Path, kanaria_dir: Path, silero: Path, gpu: int, threads: int) -> Callable[[np.ndarray], str]:
+    """[asr].fallback = "kanaria" の特殊モード (本番の load_fallback と同じ包み方)。"""
+    from idle_talk.asr_worker import load_fallback, load_haas15_model, transcribe_pcm
+    from idle_talk.config import Asr
+    from idle_talk.silero_vad import load_session
+
+    asr = Asr(engine="haas15", haas15_dir=str(model_dir), kanaria_dir=str(kanaria_dir), gpu=gpu, threads=threads,
+              fallback="kanaria")
+    model = load_fallback(asr, load_haas15_model(asr), load_vad=lambda: load_session(silero))
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
+
+
 COHERE_MODELS = {"cohere": "CohereLabs/cohere-transcribe-2.0", "cohere-nano": "CohereLabs/cohere-transcribe-2.0-nano"}
 
 
@@ -212,11 +224,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wavs", type=Path, default=ROOT / "data/asr_bench")
     p.add_argument("--reazon-dir", type=Path, default=ROOT / "data/models/reazonspeech")
     p.add_argument("--threads", type=int, default=2, help="sherpa-onnx の CPU スレッド数 (話者識別と同じ 2 が既定)")
-    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,haas15,haas15-intended,cohere,cohere-nano から")
+    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,haas15,haas15-intended,haas15-fallback,cohere,cohere-nano から")
     p.add_argument("--kanaria-dir", type=Path, default=ROOT / "data/models/kanaria")
     p.add_argument("--kanaria-provider", default="cpu", help="kanaria の実行先 (cpu / cuda。cuda は sherpa-onnx の CUDA 版が要る)")
     p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
     p.add_argument("--haas15-dir", type=Path, default=ROOT / "data/models/haas-ja-v1.5-fp16")
+    p.add_argument("--silero", type=Path, default=ROOT / "data/models/silero_vad_v6.onnx", help="haas15-fallback の声の割合を測る Silero VAD")
     p.add_argument("--gpu", type=int, default=0, help="haas / haas15 / cohere の GPU 番号 (-1 で CPU)")
     p.add_argument("--out", type=Path, help="結果の CSV (既定 <wavs>/results.csv)")
     args = p.parse_args(argv)
@@ -230,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
                "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
     for k, mode in (("haas15", "verbatim"), ("haas15-intended", "intended")):
         loaders[k] = lambda mode=mode: make_haas15(args.haas15_dir, args.gpu, args.threads, mode)
+    loaders["haas15-fallback"] = lambda: make_haas15_fallback(args.haas15_dir, args.kanaria_dir, args.silero, args.gpu, args.threads)
     loaders.update({k: (lambda m=m: make_cohere(m, args.gpu)) for k, m in COHERE_MODELS.items()})
     results = {e: bench(e, loaders[e], clips) for e in args.engines.split(",")}
     with open(args.out or args.wavs / "results.csv", "w", encoding="utf-8-sig", newline="") as f:

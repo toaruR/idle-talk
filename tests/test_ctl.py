@@ -229,3 +229,39 @@ def test_asr_worker_runs_under_configured_python(tmp_path, monkeypatch):
     assert argvs[0][:3] == ["C:/venv/python.exe", "-m", "idle_talk.asr_worker"]
     f.write_text('[asr]\npython = "v/py.exe"\n', encoding="utf-8")
     assert ctl.asr_python(f) == str(tmp_path.resolve() / "v/py.exe")
+
+
+def test_asr_fallback_special_mode_and_back_to_normal(tmp_path, monkeypatch, capsys):
+    f = tmp_path / "s.toml"
+    f.write_text('[asr]\nengine = "kanaria"\n', encoding="utf-8")
+    monkeypatch.setattr(ctl, "start_one", lambda *a, **kw: pytest.fail("started while stopped"))
+    args = ["--data-dir", str(tmp_path), "--config", str(f)]
+    assert ctl.main(["asr", "haas15", "--fallback", "kanaria", *args]) == 0
+    assert "fallback off -> kanaria (特殊モード)" in capsys.readouterr().out
+    assert 'fallback = "kanaria"' in f.read_text(encoding="utf-8")
+    assert ctl.main(["asr", *args]) == 0
+    assert "特殊モード: 空なら kanaria" in capsys.readouterr().out
+    assert ctl.main(["asr", "haas15", *args]) == 0  # --fallback なしで通常のモードに戻る
+    assert "fallback kanaria -> off (通常のモード)" in capsys.readouterr().out
+    assert 'fallback = ""' in f.read_text(encoding="utf-8")
+
+
+def test_asr_fallback_rejected_for_other_engines(tmp_path, capsys):
+    f = tmp_path / "s.toml"
+    f.write_text('[asr]\nengine = "kanaria"\n', encoding="utf-8")
+    args = ["--data-dir", str(tmp_path), "--config", str(f)]
+    assert ctl.main(["asr", "kanaria", "--fallback", "kanaria", *args]) == 2
+    assert ctl.main(["asr", "--fallback", "kanaria", *args]) == 2
+    assert f.read_text(encoding="utf-8") == '[asr]\nengine = "kanaria"\n'
+    capsys.readouterr()
+
+
+def test_asr_fallback_change_restarts_running_worker(tmp_path, monkeypatch):
+    f = tmp_path / "s.toml"
+    f.write_text('[asr]\nengine = "haas15"\n', encoding="utf-8")
+    (tmp_path / ctl.ASR_PID_FILE).write_text(str(os.getpid()))
+    calls = []
+    monkeypatch.setattr(ctl, "stop_asr_worker", lambda d: calls.append("stop"))
+    monkeypatch.setattr(ctl, "start_one", lambda name, module, args, pid_file, log, **kw: calls.append(module) or 1)
+    assert ctl.main(["asr", "haas15", "--fallback", "kanaria", "--data-dir", str(tmp_path), "--config", str(f)]) == 0
+    assert calls == ["stop", "idle_talk.asr_worker"]

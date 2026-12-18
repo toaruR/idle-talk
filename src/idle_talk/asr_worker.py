@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 import zlib
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 
 from jsonschema import Draft7Validator
 
-from .config import SETTINGS_FILE, Asr, Config, load_asr, load_ports
+from .config import FALLBACK_ENGINES, SETTINGS_FILE, Asr, Config, load_asr, load_ports
 from .errors import ERR_ASR_FAILED
 from .portlock import acquire_or_exit
 
@@ -244,8 +245,96 @@ _LOADERS = {"reazon": load_reazon_model, "kanaria": load_kanaria_model, "haas": 
             "whisper": lambda asr: load_whisper_model(), "cohere": load_cohere_model}
 
 
+FALLBACK_MIN_VOICED = 0.3  # 声らしさ (Silero) が SPEECH_ON 以上のチャンクがこの割合以上なら認識し直す
+FALLBACK_MIN_S = 0.5  # これより短い区間は認識し直さない (sherpa-onnx は 0.3 秒未満で落ちる)
+SILERO_PATH = "data/models/silero_vad_v6.onnx"  # main.SILERO_FILE と同じもの (cwd は ctl が idle-talk のフォルダにする)
+
+
+def voiced_ratio(audio, session) -> float:
+    """16kHz の音のうち、Silero VAD の声らしさが SPEECH_ON 以上の 32ms チャンクの割合 (silero_vad.SileroVad と同じ計算)。"""
+    import numpy as np
+
+    from .silero_vad import CHUNK, CONTEXT, SPEECH_ON
+
+    n = len(audio) // CHUNK
+    if n == 0:
+        return 0.0
+    h = np.zeros((1, 1, 128), np.float32)
+    c = np.zeros((1, 1, 128), np.float32)
+    ctx = np.zeros(CONTEXT, np.float32)
+    hit = 0
+    for i in range(n):
+        chunk = np.asarray(audio[i * CHUNK:(i + 1) * CHUNK], np.float32)
+        out, h, c = session.run(None, {"input": np.concatenate([ctx, chunk])[None, :], "h": h, "c": c})
+        ctx = chunk[-CONTEXT:]
+        hit += float(np.asarray(out).reshape(-1)[0]) >= SPEECH_ON
+    return hit / n
+
+
+class FallbackModel:
+    """[asr].fallback の特殊モード。primary の結果が空 (語なし・物音・幻聴) で、声の多い区間だけ fallback で認識し直す。
+
+    haas15 は別の声が同じくらいの大きさで重なると空を返した (会話 40 発話にテレビの音を 0〜+6dB で重ねて 3〜8 件、kanaria は 0 件。
+    docs/research/2026-12-18-haas-ja-v1.5.md)。voiced が None (Silero が無い) なら声の割合を見ずに認識し直す。"""
+
+    RATE = 16000
+
+    def __init__(self, primary, fallback, voiced: Callable[[object], float] | None = None,
+                 min_voiced: float = FALLBACK_MIN_VOICED, cfg: Config | None = None, name: str = "fallback"):
+        self.primary, self.fallback, self.voiced, self.min_voiced = primary, fallback, voiced, min_voiced
+        self.cfg, self.name = cfg, name
+        self.count = 0  # 認識し直した回数
+        self.recovered = 0  # そのうち語が出た回数
+
+    def _kept(self, segs: list) -> bool:
+        return any(not is_hallucination(s.no_speech_prob, s.compression_ratio, self.cfg) for s in segs)
+
+    def transcribe(self, audio, language="ja"):
+        segs = list(self.primary.transcribe(audio, language=language)[0])
+        if self._kept(segs) or len(audio) < FALLBACK_MIN_S * self.RATE:
+            return iter(segs), None
+        t = time.perf_counter()
+        ratio = None if self.voiced is None else self.voiced(audio)
+        if ratio is not None and ratio < self.min_voiced:
+            return iter(segs), None
+        again = list(self.fallback.transcribe(audio, language=language)[0])
+        self.count += 1
+        self.recovered += self._kept(again)
+        voiced = "-" if ratio is None else f"{ratio:.0%}"
+        print(f"asr_worker: {self.name} {self.count} ({len(audio) / self.RATE:.1f}s, voiced {voiced}, "
+              f"{(time.perf_counter() - t) * 1000:.0f}ms, {'text' if self._kept(again) else 'empty'}; "
+              f"recovered {self.recovered}/{self.count})", file=sys.stderr, flush=True)
+        return iter(again), None
+
+
+def load_fallback(asr: Asr, primary, load: Callable[[Asr], object] | None = None,
+                  load_vad: Callable[[], object] | None = None):
+    """[asr].fallback があれば FallbackModel で包む。読み込めなければ warn して primary だけで動く (通常のモード)。"""
+    if not asr.fallback:
+        return primary
+    if asr.engine not in FALLBACK_ENGINES:
+        print(f"asr_worker: [asr].fallback は {'/'.join(FALLBACK_ENGINES)} だけで効く (engine {asr.engine})。使わない",
+              file=sys.stderr)
+        return primary
+    try:
+        fb = (load or _LOADERS[asr.fallback])(asr)
+    except Exception as e:  # noqa: BLE001  特殊モードが使えなくても通常のモードで動き続ける
+        print(f"asr_worker: fallback {asr.fallback} を読み込めない ({e})。haas15 だけで動く", file=sys.stderr)
+        return primary
+    voiced = None
+    try:
+        from .silero_vad import load_session
+
+        session = (load_vad or (lambda: load_session(SILERO_PATH)))()
+        voiced = lambda a: voiced_ratio(a, session)  # noqa: E731
+    except Exception as e:  # noqa: BLE001
+        print(f"asr_worker: silero vad を読み込めない ({e})。空なら声の割合を見ずに認識し直す", file=sys.stderr)
+    print(f"asr_worker: fallback {asr.fallback} (haas15 が空で声の多い区間だけ)", file=sys.stderr)
+    return FallbackModel(primary, fb, voiced, name=f"fallback {asr.fallback}")
+
+
 def load_asr_model(asr: Asr):
-    return _LOADERS[asr.engine](asr)
+    return load_fallback(asr, _LOADERS[asr.engine](asr))
 
 
 _INSTALL_HINT = {"reazon": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",

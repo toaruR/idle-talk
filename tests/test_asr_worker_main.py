@@ -322,3 +322,94 @@ def test_load_asr_haas15_dir(tmp_path):
     f.write_text('[asr]\nhaas15_dir = ""\n', encoding="utf-8")
     with pytest.raises(ValueError):
         load_asr(f)
+
+
+# ---------------- [asr].fallback (haas15 の特殊モード) ----------------
+
+AUDIO_1S = np.zeros(16000, np.float32)
+
+
+def test_load_asr_fallback_default_off_and_validation(tmp_path):
+    f = tmp_path / "s.toml"
+    assert Asr().fallback == ""
+    f.write_text('[asr]\nengine = "haas15"\nfallback = "kanaria"\n', encoding="utf-8")
+    assert load_asr(f).fallback == "kanaria"
+    for bad in ('fallback = "haas"', "fallback = 1", 'fallback = "whisper"'):
+        f.write_text(f"[asr]\n{bad}\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_asr(f)
+
+
+def test_fallback_off_does_not_load_second_engine(monkeypatch):
+    monkeypatch.setattr(asr_worker, "_LOADERS", {**asr_worker._LOADERS, "haas15": lambda asr: "h15",
+                                                 "kanaria": lambda asr: pytest.fail("loaded kanaria")})
+    assert asr_worker.load_asr_model(Asr(engine="haas15")) == "h15"
+
+
+def test_fallback_wraps_haas15_only(monkeypatch, capsys):
+    primary = FakeModel([])
+    m = asr_worker.load_fallback(Asr(engine="haas15", fallback="kanaria"), primary,
+                                 load=lambda asr: FakeModel([seg("やあ")]), load_vad=lambda: "vad")
+    assert isinstance(m, asr_worker.FallbackModel) and m.primary is primary
+    assert asr_worker.load_fallback(Asr(engine="kanaria", fallback="kanaria"), primary,
+                                    load=lambda asr: pytest.fail("loaded")) is primary
+    assert "使わない" in capsys.readouterr().err
+
+
+def test_fallback_load_failure_keeps_primary(capsys):
+    def boom(asr):
+        raise FileNotFoundError("no kanaria")
+    primary = FakeModel([])
+    assert asr_worker.load_fallback(Asr(engine="haas15", fallback="kanaria"), primary, load=boom) is primary
+    assert "haas15 だけで動く" in capsys.readouterr().err
+
+
+def test_fallback_without_vad_retries_without_ratio(capsys):
+    def no_vad():
+        raise FileNotFoundError("no silero")
+    m = asr_worker.load_fallback(Asr(engine="haas15", fallback="kanaria"), FakeModel([]),
+                                 load=lambda asr: FakeModel([seg("やあ")]), load_vad=no_vad)
+    assert m.voiced is None
+    assert [s.text for s in m.transcribe(AUDIO_1S)[0]] == ["やあ"]
+
+
+def test_fallback_model_keeps_primary_text():
+    fb = FakeModel([seg("別")])
+    m = asr_worker.FallbackModel(FakeModel([seg("こんにちは")]), fb, voiced=lambda a: 1.0)
+    assert [s.text for s in m.transcribe(AUDIO_1S)[0]] == ["こんにちは"]
+    assert fb.calls == 0 and m.count == 0
+
+
+@pytest.mark.parametrize("primary_segs", [[], [seg("あああああああああああああ", cr=3.0)]])
+def test_fallback_model_retries_when_primary_empty_and_voiced(primary_segs, capsys):
+    m = asr_worker.FallbackModel(FakeModel(primary_segs), FakeModel([seg("ただいま")]), voiced=lambda a: 0.8)
+    assert [s.text for s in m.transcribe(AUDIO_1S)[0]] == ["ただいま"]
+    assert (m.count, m.recovered) == (1, 1)
+    err = capsys.readouterr().err
+    assert "voiced 80%" in err and "ただいま" not in err  # 認識結果はログに出さない
+
+
+def test_fallback_model_skips_unvoiced_and_short_audio():
+    fb = FakeModel([seg("物音")])
+    m = asr_worker.FallbackModel(FakeModel([]), fb, voiced=lambda a: 0.1)
+    assert list(m.transcribe(AUDIO_1S)[0]) == []
+    m.voiced = lambda a: 1.0
+    assert list(m.transcribe(np.zeros(int(16000 * asr_worker.FALLBACK_MIN_S) - 1, np.float32))[0]) == []
+    assert fb.calls == 0
+
+
+def test_fallback_result_goes_through_hallucination_filter():
+    m = asr_worker.FallbackModel(FakeModel([]), FakeModel([seg("ははははははははははは", cr=3.0)]), voiced=lambda a: 1.0)
+    pcm = (np.zeros(16000, np.int16)).tobytes()
+    assert asr_worker.transcribe_pcm(pcm, 1, m) == []
+
+
+def test_voiced_ratio_counts_chunks_over_speech_on():
+    probs = iter([0.9, 0.1, 0.6, 0.2])
+
+    class Sess:
+        def run(self, _, feeds):
+            assert feeds["input"].shape == (1, 512 + 64)
+            return np.array([[next(probs)]], np.float32), feeds["h"], feeds["c"]
+    assert asr_worker.voiced_ratio(np.zeros(512 * 4 + 100, np.float32), Sess()) == 0.5
+    assert asr_worker.voiced_ratio(np.zeros(100, np.float32), Sess()) == 0.0
