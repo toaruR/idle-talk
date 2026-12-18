@@ -117,6 +117,19 @@ Haas-ja-v1.0 は GPU で動く音声認識です。ReazonSpeech と切り換え�
    - `data/asr_worker.log` に `haas15 on CUDAExecutionProvider` と出れば GPU で動いています。
    - `Haas-ja-v1.5-int8` は CPU 向けです（CUDA ではかえって遅い）。CPU で使うなら `haas15_dir` をそのフォルダにして `gpu = -1`。
 
+**特殊モード（haas15 + kanaria）**：haas15 は、テレビ・ドラマの声が自分の声と同じくらいの大きさで重なると、何も書かずに空を返します。
+そのあいだ文字起こし・返事が止まったように見えます。特殊モードでは、haas15 が空を返した区間のうち声の多いものだけを kanaria で認識し直します。
+
+```
+idle-talk.cmd asr haas15 --fallback kanaria
+```
+
+- 通常のモードに戻すには、`--fallback` を付けずに `idle-talk.cmd asr haas15` とします（`[asr].fallback = ""`）。どちらも asr_worker だけを入れ替えます。
+- `idle-talk.cmd asr` で今のモードが分かります。
+- kanaria も読み込むので RAM が約 0.5GB 増えます。認識し直した区間だけ約 0.2 秒遅れます。通常のモードでは kanaria を読み込みません。
+- 認識し直すたびに、`data/asr_worker.log` に `fallback kanaria <回数> (<秒>s, voiced <割合>, <ms>, text|empty; recovered <語が出た回数>/<回数>)` と出ます。
+- 声の割合は Silero VAD（`data/models/silero_vad_v6.onnx`）で測ります。無ければ、空のときは毎回認識し直します。
+
 #### Cohere Transcribe 2（試用）
 
 torch が要るので、別の venv に入れて `[asr].python` で指します（[比較](docs/research/2026-12-13-cohere-transcribe-2-ja.md)）。

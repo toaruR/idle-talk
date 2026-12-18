@@ -26,6 +26,11 @@ kanaria_dir = "data/models/kanaria"  # kanaria のモデル (Parakeet-Inc/kanari
 threads = 2           # reazon の CPU スレッド数 (1〜32)。AivisSpeech の声が遅れるなら下げる。haas・haas15 の numpy のスレッド数にも使う
 haas_dir = "data/models/haas-ja"  # haas のモデル (Haas-ja-v1.0 を ONNX にしたもの, Apache-2.0)
 haas15_dir = "data/models/haas-ja-v1.5-fp16"  # haas15 のモデル (third-intelligence/Haas-ja-v1.5-ONNX の Haas-ja-v1.5-fp16, Apache-2.0)
+# fallback: haas15 の特殊モード。"" (既定) が通常のモード。"kanaria" (か "reazon") にすると、haas15 が空を返した区間のうち
+#   声の多いもの (Silero VAD で 3 割以上) だけそのエンジンで認識し直す。haas15 はテレビ・ドラマの声が自分の声と同じくらいの
+#   大きさで重なると空を返す。kanaria も読み込むので RAM が約 0.5GB 増え、認識し直した区間だけ 0.2 秒ほど遅れる。
+#   idle-talk.cmd asr haas15 --fallback kanaria で特殊モード、idle-talk.cmd asr haas15 で通常のモードに戻る (asr_worker だけ入れ替え)。
+fallback = ""
 gpu = 0               # haas・haas15・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。haas は重みだけで VRAM 約 2.4GB
 cohere_model = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere のモデル (Nano 450M・VRAM 約 1GB / 2B は CohereLabs/cohere-transcribe-2.0・約 4GB)
 python = ".cache/cohere-venv/Scripts/python.exe"  # asr_worker を動かす Python。空なら idle-talk と同じ Python

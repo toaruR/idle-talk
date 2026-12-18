@@ -323,9 +323,14 @@ class Asr(NamedTuple):
     gpu: int = 0  # haas・haas15 のエンコーダ・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU
     cohere_model: str = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere の Hugging Face のモデル (2B は CohereLabs/cohere-transcribe-2.0)
     python: str = ""  # asr_worker を動かす Python (torch の入った venv 等)。空なら idle-talk と同じ Python
+    # 特殊モード: haas15 が空を返し、声の多い区間だけこのエンジンで認識し直す ("" は通常のモードで、読み込みもしない)。
+    # haas15 は別の声 (テレビ・ドラマ) が同じくらいの大きさで重なると空を返した (docs/research/2026-12-18-haas-ja-v1.5.md)
+    fallback: str = ""
 
 
 ASR_ENGINES = ("reazon", "kanaria", "haas", "haas15", "whisper", "cohere")
+ASR_FALLBACKS = ("", "kanaria", "reazon")  # [asr].fallback (haas15 の特殊モード)。"" は通常のモード
+FALLBACK_ENGINES = ("haas15",)  # fallback が効くエンジン
 
 
 def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
@@ -336,6 +341,8 @@ def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
     for k in ("model_dir", "kanaria_dir", "haas_dir", "haas15_dir", "cohere_model"):
         if k in raw and (type(raw[k]) is not str or not raw[k]):
             raise ValueError(f"[asr].{k} must be a non-empty string: {raw[k]!r}")
+    if "fallback" in raw and raw["fallback"] not in ASR_FALLBACKS:
+        raise ValueError(f"[asr].fallback must be one of {list(ASR_FALLBACKS)}: {raw['fallback']!r}")
     if "python" in raw and type(raw["python"]) is not str:
         raise ValueError(f"[asr].python must be a string: {raw['python']!r}")
     if "gpu" in raw and (type(raw["gpu"]) is not int or not -1 <= raw["gpu"] <= 15):

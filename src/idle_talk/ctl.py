@@ -10,6 +10,8 @@ memories は話者の記憶、knowledge は全員の共有知識の一覧表示�
 speakers は覚えた声 (話者識別、設計書 6.4) の一覧表示と削除 (--delete ID / --clear)。起動中の削除は再起動後に効く。
 asr は音声認識のエンジンの表示と切り換え (asr reazon / asr kanaria / asr haas / asr haas15)。設定ファイルの [asr].engine を書き換え、
 asr_worker だけを再起動する (会話・LLM は止めない。再起動中の数秒は認識できない)。
+asr haas15 --fallback kanaria は特殊モード ([asr].fallback。haas15 が空なら声の多い区間だけ kanaria で認識し直す)。
+--fallback を付けずに asr <エンジン> とすれば通常のモード (fallback = "") に戻る。
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from .config import ASR_ENGINES, SETTINGS_FILE, load_aivis_launch, load_asr, load_ports
+from .config import ASR_ENGINES, ASR_FALLBACKS, FALLBACK_ENGINES, SETTINGS_FILE, load_aivis_launch, load_asr, load_ports
 from .errors import EXIT_DUPLICATE_LAUNCH
 from .main import DB_FILE, PID_FILE, STOP_FILE
 from .portlock import pid_alive
@@ -198,10 +200,15 @@ def cmd_stop(args: argparse.Namespace, data_dir: Path) -> int:
 
 def set_asr_engine(path: Path, engine: str) -> None:
     """設定ファイルの [asr].engine を書き換える (他の行・コメントはそのまま)。無ければ [asr] に足す。"""
+    set_asr_value(path, "engine", engine)
+
+
+def set_asr_value(path: Path, key: str, value: str) -> None:
+    """設定ファイルの [asr] の文字列の値 key を書き換える (他の行・コメントはそのまま)。無ければ [asr] に足す。"""
     raw = path.read_bytes() if path.is_file() else b""
     newline = "\r\n" if b"\r\n" in raw else "\n"  # 元の改行 (Windows のメモ帳なら CRLF) を保つ
     text = raw.decode("utf-8").replace("\r\n", "\n")
-    line = f'engine = "{engine}"'
+    line = f'{key} = "{value}"'
     m = re.search(r"(?m)^\[asr\][ \t]*(#.*)?$", text)
     if m is None:
         text = text + ("" if text.endswith("\n") or not text else "\n") + f"\n[asr]\n{line}\n"
@@ -209,7 +216,7 @@ def set_asr_engine(path: Path, engine: str) -> None:
         nxt = re.search(r"(?m)^\[", text[m.end():])
         body_end = m.end() + (nxt.start() if nxt else len(text) - m.end())
         body = text[m.end():body_end]
-        new_body, n = re.subn(r'(?m)^engine[ \t]*=[ \t]*"[^"\n]*"', line, body, count=1)
+        new_body, n = re.subn(rf'(?m)^{key}[ \t]*=[ \t]*"[^"\n]*"', line, body, count=1)
         if n == 0:
             new_body = "\n" + line + body
         text = text[:m.end()] + new_body + text[body_end:]
@@ -227,19 +234,36 @@ def stop_asr_worker(data_dir: Path) -> None:
 
 
 def cmd_asr(args: argparse.Namespace, data_dir: Path) -> int:
-    """引数なしなら今のエンジンを表示。エンジンを指定したら設定を書き換え、起動中の asr_worker を入れ替える。"""
-    current = load_asr(args.config).engine
+    """引数なしなら今のエンジンを表示。エンジンを指定したら設定を書き換え、起動中の asr_worker を入れ替える。
+
+    --fallback を付けると特殊モード ([asr].fallback)。付けなければ通常のモード (fallback = "") にする。"""
+    cur = load_asr(args.config)
+    current = cur.engine
+    fallback = getattr(args, "fallback", None) or ""
     if args.engine is None:
+        if fallback:
+            print("asr: --fallback はエンジンと一緒に指定する (例: idle-talk.cmd asr haas15 --fallback kanaria)")
+            return 2
         running = read_pid(data_dir / ASR_PID_FILE)
-        print(f"asr: {current} (asr_worker {'running' if running else 'stopped'})")
+        mode = f", 特殊モード: 空なら {cur.fallback} で認識し直す" if cur.fallback else ""
+        print(f"asr: {current}{mode} (asr_worker {'running' if running else 'stopped'})")
         print(f"切り換え: idle-talk.cmd asr {'|'.join(ASR_ENGINES)}")
+        print(f"特殊モード: idle-talk.cmd asr {'|'.join(FALLBACK_ENGINES)} --fallback {'|'.join(x for x in ASR_FALLBACKS if x)}"
+              " (--fallback なしで通常のモード)")
         return 0
+    if fallback and args.engine not in FALLBACK_ENGINES:
+        print(f"asr: --fallback は {'/'.join(FALLBACK_ENGINES)} だけで使える ({args.engine})")
+        return 2
     if args.engine != current:
         set_asr_engine(args.config, args.engine)
-        load_asr(args.config)  # 書き換えた設定を検証する
         print(f"asr: {current} -> {args.engine} ({args.config})")
     else:
         print(f"asr: {current}")
+    if fallback != cur.fallback:
+        set_asr_value(args.config, "fallback", fallback)
+        print(f"asr: fallback {cur.fallback or 'off'} -> {fallback or 'off'}"
+              + (" (特殊モード)" if fallback else " (通常のモード)"))
+    load_asr(args.config)  # 書き換えた設定を検証する
     if read_pid(data_dir / PID_FILE) is None and read_pid(data_dir / ASR_PID_FILE) is None:
         return 0  # 止まっていれば次の start で効く
     stop_asr_worker(data_dir)
@@ -255,7 +279,9 @@ def cmd_status(args: argparse.Namespace, data_dir: Path) -> int:
     pid = read_pid(data_dir / PID_FILE)
     asr_pid = read_pid(data_dir / ASR_PID_FILE)
     print(f"idle-talk: {f'running (pid {pid})' if pid else 'stopped'}")
-    print(f"asr_worker: {f'running (pid {asr_pid})' if asr_pid else 'stopped'} ({load_asr(args.config).engine})")
+    asr = load_asr(args.config)
+    mode = f" + fallback {asr.fallback}" if asr.fallback else ""
+    print(f"asr_worker: {f'running (pid {asr_pid})' if asr_pid else 'stopped'} ({asr.engine}{mode})")
     aivis = tts_ready(f"http://127.0.0.1:{load_ports(args.config).tts}")
     print(f"aivisspeech: {'running' if aivis else 'stopped'}")
     if pid:
@@ -365,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="idle-talk-ctl")
     p.add_argument("command", choices=("start", "stop", "restart", "status", "memories", "knowledge", "speakers", "asr", "remo"))
     p.add_argument("engine", nargs="?", choices=ASR_ENGINES, help="asr: 切り換え先の音声認識エンジン")
+    p.add_argument("--fallback", choices=[x for x in ASR_FALLBACKS if x],
+                   help="asr: 特殊モード。haas15 が空なら声の多い区間だけこのエンジンで認識し直す (付けなければ通常のモード)")
     p.add_argument("--config", default=SETTINGS_FILE)
     p.add_argument("--data-dir", default="data")
     p.add_argument("--delete", type=int, metavar="ID", help="memories / knowledge / speakers: 指定 id を削除")
