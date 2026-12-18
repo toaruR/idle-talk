@@ -6,6 +6,10 @@ python tools/asr_bench.py [--wavs data/asr_bench] [--reazon-dir data/models/reaz
 - reazon : sherpa-onnx OfflineRecognizer (transducer, greedy)。<reazon-dir> の encoder/decoder/joiner*.onnx と tokens.txt
 - kanaria: Kanaria v1.0 (Parakeet-Inc/kanaria、RNN-T 262M、encoder.q8.onnx) を reazon と同じ sherpa-onnx で。<kanaria-dir>
 - haas   : 本番の asr_worker と同じ Haas-ja-v1.0 (onnxruntime、GPU は --gpu)
+- haas15 / haas15-intended : Haas-ja-v1.5 の公式 ONNX 版 (third-intelligence/Haas-ja-v1.5-ONNX の int8 か fp16)。
+  推論は Haas-ASR リポジトリの ondevice.onnx.run.OnnxTranscriber (onnxruntime + numpy)。--haas15-code にその checkout、
+  --haas15-dir にモデルのフォルダ、--haas15-provider に cpu / cuda / dml。CPU スレッドは --threads。
+  haas15 は既定の verbatim (言い淀みも書く)、haas15-intended は言い淀み・言い直しを除いた書き方。本番の ChunkedModel に包む
 - cohere / cohere-nano : Cohere Transcribe 2 (2B / 450M、transformers>=5.27 + torch、GPU は --gpu、bf16)。
   本番の ChunkedModel に包み、reazon と同じ物音除外・幻聴除外を通す
 CER は NFKC + 句読点・空白除去 + 漢数字→算用数字の後の文字単位編集距離 / 正解文字数 (全体)。正解が空の録音は「出力文字数」を幻聴として数える。
@@ -103,6 +107,18 @@ def make_haas(haas_dir: Path, gpu: int, threads: int) -> Callable[[np.ndarray], 
     return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, model))
 
 
+def make_haas15(code: Path, model_dir: Path, provider: str, threads: int, mode: str) -> Callable[[np.ndarray], str]:
+    from idle_talk.asr_worker import HaasModel, transcribe_pcm
+
+    sys.path.insert(0, str(code))
+    from ondevice.onnx.run import OnnxTranscriber
+
+    asr = OnnxTranscriber(model_dir, provider=provider, threads=threads)
+    print(f"haas15: {model_dir.name} providers={asr.providers} mode={mode}", file=sys.stderr)
+    wrapped = HaasModel(lambda a: asr.transcribe(np.ascontiguousarray(a, np.float32), mode=mode))
+    return lambda pcm: "".join(s["text"] for s in transcribe_pcm(pcm.tobytes(), 0, wrapped))
+
+
 COHERE_MODELS = {"cohere": "CohereLabs/cohere-transcribe-2.0", "cohere-nano": "CohereLabs/cohere-transcribe-2.0-nano"}
 
 
@@ -168,9 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wavs", type=Path, default=ROOT / "data/asr_bench")
     p.add_argument("--reazon-dir", type=Path, default=ROOT / "data/models/reazonspeech")
     p.add_argument("--threads", type=int, default=2, help="sherpa-onnx の CPU スレッド数 (話者識別と同じ 2 が既定)")
-    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,cohere,cohere-nano から")
+    p.add_argument("--engines", default="whisper,reazon", help="whisper,reazon,kanaria,haas,haas15,haas15-intended,cohere,cohere-nano から")
     p.add_argument("--kanaria-dir", type=Path, default=ROOT / "data/models/kanaria")
     p.add_argument("--haas-dir", type=Path, default=ROOT / "data/models/haas-ja")
+    p.add_argument("--haas15-code", type=Path, default=ROOT / ".cache/Haas-ASR", help="Haas-ASR リポジトリの checkout")
+    p.add_argument("--haas15-dir", type=Path, default=ROOT / "data/models/haas-ja-v1.5/Haas-ja-v1.5-int8")
+    p.add_argument("--haas15-provider", default="cpu", help="haas15 の実行先 (cpu / cuda / dml / auto)")
     p.add_argument("--gpu", type=int, default=0, help="haas / cohere の GPU 番号 (-1 で CPU)")
     p.add_argument("--out", type=Path, help="結果の CSV (既定 <wavs>/results.csv)")
     args = p.parse_args(argv)
@@ -180,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     loaders = {"whisper": make_whisper, "reazon": lambda: make_reazon(args.reazon_dir, args.threads),
                "kanaria": lambda: make_reazon(args.kanaria_dir, args.threads),
                "haas": lambda: make_haas(args.haas_dir, args.gpu, args.threads)}
+    for k, mode in (("haas15", "verbatim"), ("haas15-intended", "intended")):
+        loaders[k] = lambda mode=mode: make_haas15(args.haas15_code, args.haas15_dir, args.haas15_provider, args.threads, mode)
     loaders.update({k: (lambda m=m: make_cohere(m, args.gpu)) for k, m in COHERE_MODELS.items()})
     results = {e: bench(e, loaders[e], clips) for e in args.engines.split(",")}
     with open(args.out or args.wavs / "results.csv", "w", encoding="utf-8-sig", newline="") as f:
