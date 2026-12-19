@@ -98,6 +98,7 @@ DRAMA_CONTEXT_PROMPT = "\n利用者と一緒にドラマを見ています。直
 DRAMA_UNHEARD = re.compile(r"聞こえ(な|ず)|聞き取れ|分から(な|ず)|わから(な|ず)")
 SHORT_KIND = "short_discarded"  # 文脈の無い短い認識結果 (物音の聞き違い) を捨てた 1 回 = 1 行
 TRANSCRIBE_SPLIT_MS = 8000  # 文字起こしモードで区間を切って確定する長さ (直近 2 秒の一番静かな所で切る)
+PREFILL_WAIT_S = 0.5  # 終話時に先読みがまだ終わっていなければ待つ上限 (待たずに投げると別の slot で頭から処理される)
 PARTIAL_MS = 1000  # 文字起こしモードで溜めている区間を認識し直して仮の文字を出す間隔
 LEVEL_LOG_S = 5  # 文字起こしモードで閾値と音量をログに出す間隔
 # 確定の文字が同じ区間の最後の仮の文字のこの割合より短ければ、確定の認識が崩れたとみなして仮の文字を使う。何人もの声が
@@ -280,6 +281,9 @@ class IdleTalkDirector:
         self.web_search: Callable[[str], list[dict]] | None = None  # 利用者への返答で調べものをする (main が結線)
         self.weather: WeatherTopics | None = None  # 居住地の天気を自発発話に混ぜる ([search].on のとき main が結線)
         self.remo = None  # RemoControl。利用者への通常応答だけで家電操作する (main が結線)
+        # [llm].prefill: 利用者が話し始めたら system + 履歴を KV キャッシュへ先に入れる (messages -> 処理トークン数。main が結線)
+        self.llm_prefill: Callable[[list[dict]], int] | None = None
+        self._prefill_task: asyncio.Task | None = None
         self.page_reader: Callable[[], dict | None] | None = None  # 「このページどう思う？」で見ているページを読む (main が結線)
         self.page_capture: Callable[[], object] | None = None  # 本文が読めないとき代わりに撮る前面のウィンドウ (wincap.WindowCapture.grab)
         # 話者識別 (設計書 6.4)。enable_voice_id で有効にする
@@ -1275,6 +1279,50 @@ class IdleTalkDirector:
         else:
             self.spontaneous.on_user_speech()
         self._cancel_memory()
+        self._start_prefill()
+
+    def _prefill_messages(self) -> list[dict]:
+        """終話後の _respond が最初に LLM へ渡す頭 (system + 履歴) を、今の状態から組む。
+        履歴の窓は今回の発話が入って 1 件ずれるので、古い方を 1 件落とす。"""
+        plan = self._ask_plan  # _speaker_section が書き換えるので戻す (尋ねる予定は _respond で決める)
+        try:
+            msgs = self._chat_messages(ask=not (self.pc_on or self.drama_on), include_capabilities=True)
+        finally:
+            self._ask_plan = plan
+        msgs = [msgs[0], *msgs[1:][-(self.cfg.N_TURNS - 1):]] if self.cfg.N_TURNS > 1 else msgs[:1]
+        return self.pipeline.first_messages(msgs, search=self.web_search is not None,
+                                            control=self.remo is not None and not (self.pc_on or self.drama_on))
+
+    def _start_prefill(self) -> None:
+        """発話の間に LLM の KV キャッシュを温めておき、終話後の最初のトークンを速くする (2026-12-19)。
+        自発発話の生成中・文字起こし中は LLM を取り合う・応答しないので先読みしない。失敗は無視する。"""
+        if (self.llm_prefill is None or self.transcribe_on or self.handoff_on or self.spontaneous.pending
+                or (self._prefill_task is not None and not self._prefill_task.done())):
+            return
+        try:
+            msgs = self._prefill_messages()
+        except Exception as e:  # noqa: BLE001  先読みは速くするだけ: 組めなくても応答は普段どおり
+            log.warning("prefill skipped: %s", e)
+            return
+        fn = self.llm_prefill
+        t0 = self.clock()
+
+        async def run() -> None:
+            try:
+                n = await asyncio.to_thread(fn, msgs)
+                log.info("prefill: %s tokens in %.0f ms", n, (self.clock() - t0) * 1000)
+            except Exception as e:  # noqa: BLE001
+                log.info("prefill failed: %s", e)
+        self._prefill_task = asyncio.get_running_loop().create_task(run())
+
+    async def _wait_prefill(self) -> None:
+        task = self._prefill_task
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), PREFILL_WAIT_S)
+        except Exception as e:  # noqa: BLE001  待ちきれなければ (TimeoutError) そのまま投げる
+            log.info("prefill not finished before response: %s", type(e).__name__)
 
     def _act_discard_segment(self, a: Action) -> None:
         self._release_spont_hold(speech=False)
@@ -2034,6 +2082,7 @@ class IdleTalkDirector:
         ep = self.epoch.current
         self._loop_main = asyncio.get_running_loop()
         try:
+            await self._wait_prefill()
             await self.pipeline.respond(messages, search=self.web_search, page=self.page_reader,
                                         control=self.remo if not (self.pc_on or self.drama_on) else None,
                                         shot=self._page_shot if self.page_capture and self.drama_vision else None,

@@ -160,7 +160,8 @@ class TtsSettingsReloader:
 def build_director(data_dir: Path, args: argparse.Namespace, cfg: Config) -> IdleTalkDirector:
     store = Store(data_dir / DB_FILE, bool(cfg.DB_BACKUP))
     llm = LlmClient(args.llm_url, cfg)
-    if load_llm_launch(args.config).lora:  # 読み込んだ LoRA はペルソナごとに要求で効かせる
+    launch = load_llm_launch(args.config)
+    if launch.lora:  # 読み込んだ LoRA はペルソナごとに要求で効かせる
         llm.lora_scale = args.personas.lora_scale
     tts = TtsClient(args.tts_url, args.speaker, cfg, voice=load_voice(args.config))
     if not tts.warmup():
@@ -175,6 +176,9 @@ def build_director(data_dir: Path, args: argparse.Namespace, cfg: Config) -> Idl
                                 metrics=MetricsRecorder(store), app_commit=git_commit())
     director.set_speaker = reloader.set_speaker
     director.personas = args.personas
+    if launch.prefill:  # 話している間に system + 履歴を KV キャッシュへ入れておく
+        director.llm_prefill = llm.prefill
+        log.info("llm prefill on speech start enabled (swa_full=%s)", launch.swa_full)
     director.remo = load_control(Path(args.config).with_name(REMO_FILE))
     if director.remo is None:
         log.info("Remo voice control disabled (config missing or on=false): %s", Path(args.config).with_name(REMO_FILE))

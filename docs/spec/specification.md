@@ -728,6 +728,16 @@ LLM と TTS:
   - 部品は `{type: "text", text}` か `{type: "image_url", image_url: {url}}` である。
   - `url` は `data:image/` で始まらなければならない。
 
+発話中の先読み (`[llm].prefill`、既定オフ、2026-12-19):
+
+- 利用者が待機から話し始めたら (FSM の行 1)、Director は終話後に最初に LLM へ渡す頭 (system + 履歴 + 開いたままの利用者発話) を、生成せずに llama-server の KV キャッシュへ入れる (`director._start_prefill`)。
+  - 頭は `_respond` と同じ組み立て (`_chat_messages` + `pipeline.first_messages`: 家電操作の注意・リンク・検索の指示) で、履歴の窓は今回の発話が入って 1 件ずれるので古い方を 1 件落とす。長さの目安は最後の利用者発話に付くので頭は変わらない。
+  - `clients.LlmClient.prefill` は `/apply-template` に印 (`PREFILL_MARK`) の利用者発話を足して通し、印の前で切った文字列を `/completion` に `n_predict: 0`・`cache_prompt: true`・本番と同じ LoRA の強さで送る。
+  - 終話時に先読みがまだ走っていれば `PREFILL_WAIT_S` (0.5 秒) まで待ってから本番を投げる (並べて投げると別の slot で頭から処理される)。先読みの失敗は無視する。
+  - 自発発話の生成中・文字起こし・引き渡し中は先読みしない。話者の判定で相手が替わる (system の話者の節が変わる) と使い回せず、普段どおりの速さになる。
+  - 仮の文字 (認識途中の発話) までは入れない。`--swa-full` なら、履歴まで入れれば最初のトークンは約 130ms で、仮の文字まで入れても差は約 7ms だった (`docs/research/2026-12-19-llm-prefill.md`)。
+- `[llm].swa_full` (既定オフ) は llama-server に `--swa-full` を付ける。Gemma 4 は SWA (窓つき注意) の層を持ち、既定では KV を巻き戻すたびに保存した状態 (checkpoint) から戻すため、使い回しの要求でも約 0.7 秒かかった。全長で持つと 1 枚あたり VRAM 約 +0.1GB (ctx 4096) で、使い回しは 40〜90ms になる。
+
 タイムアウト `HTTP_TIMEOUT`:
 
 | 相手 | 時間 | 超えたとき |
@@ -770,7 +780,7 @@ LLM の停止と再起動:
   - 600s の窓の中で最大 3 回まで再起動する。
   - 4 回目は再起動しない。Director を休止 (`rest`) に移し、警告ログを出す。
 - 再起動が働くのは、Director が llama-server を起動した場合だけである。
-- `idle_talk.toml` の `[llm]` のキー: `server` (実行ファイル)、`model` (gguf パス)、`ngl`、`ctx`、`main_gpu`、`mmproj`、`image_max_tokens`。
+- `idle_talk.toml` の `[llm]` のキー: `server` (実行ファイル)、`model` (gguf パス)、`ngl`、`ctx`、`main_gpu`、`mmproj`、`image_max_tokens`、`lora`、`swa_full`・`prefill` (「応答パイプライン」の発話中の先読み)。
   - `main_gpu` (既定 0、-1 以上): 0 以上なら `-sm none -mg <番号>` を付け、その GPU 1 枚だけに載せる。-1 なら llama-server の自動配置 (複数 GPU に分割) である。GPU1 は既存アプリ優先のためである (設計書 §1.4)。
   - `mmproj` (既定 空): 画像エンコーダ。指定すると `--mmproj` を付け、画像入力を有効にする。
   - `image_max_tokens` (既定 0): `mmproj` があり 1 以上なら `--image-max-tokens` を付ける。0 なら llama-server の既定である。

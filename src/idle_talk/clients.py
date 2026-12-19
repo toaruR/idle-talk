@@ -26,6 +26,8 @@ _ASR_REQ = Draft7Validator(ASR_REQ_SCHEMA)
 _ASR_RES = Draft7Validator(ASR_RES_SCHEMA)
 
 DONE = "[DONE]"
+PREFILL_MARK = "\u2063"  # 先読みで開いたままにする利用者発話の位置 (テンプレートを通してからここで切る)
+PREFILL_TIMEOUT_S = 5
 WARMUP_TEXT = "あ"
 WARMUP_TIMEOUT_S = 60  # 初回合成は DirectML 初期化で十数秒かかる
 SPEAKERS_TIMEOUT_S = 5  # 起動時の話者一覧取得 (画面の声の選択肢)
@@ -113,11 +115,13 @@ def _http_get(url: str, timeout: float) -> bytes:
 class LlmClient:
     def __init__(self, base_url: str = "http://127.0.0.1:8080", config: Config | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 stream: Callable[[str, bytes, float], Iterable[str | bytes]] = _http_stream):
+                 stream: Callable[[str, bytes, float], Iterable[str | bytes]] = _http_stream,
+                 post: Callable[[str, bytes | None, float], bytes] = _http_post):
         self.base_url = base_url.rstrip("/")
         self.cfg = config or Config()
         self.clock = clock
         self._stream = stream
+        self._post = post
         # 要求ごとの LoRA の強さ (messages -> scale | None)。None なら "lora" を送らない (main が設定)
         self.lora_scale: Callable[[list[dict]], float | None] | None = None
 
@@ -139,6 +143,24 @@ class LlmClient:
             raise
         if self.clock() - start > t.llm_total:
             raise LlmTimeout("llm total timeout")
+
+    def prefill(self, messages: list[dict]) -> int:
+        """system + 履歴 + 開いたままの利用者発話の頭までを、生成せずに KV キャッシュへ入れる (2026-12-19)。
+
+        終話後の stream_chat は同じ頭を持つので、llama-server (cache_prompt) は残りの数十トークンだけ処理する。
+        LoRA の強さも本番の要求と同じにする (違うと別の KV になる)。処理したトークン数を返す。"""
+        lora = self.lora_scale(messages) if self.lora_scale else None
+        tpl = json.loads(self._post(f"{self.base_url}/apply-template", json.dumps(
+            {"messages": [*messages, {"role": "user", "content": PREFILL_MARK}]}).encode("utf-8"), PREFILL_TIMEOUT_S))
+        prompt = tpl["prompt"]
+        cut = prompt.find(PREFILL_MARK)
+        if cut < 0:
+            raise ValueError("prefill mark not found in template")
+        body = {"prompt": prompt[:cut], "n_predict": 0, "cache_prompt": True}
+        if lora is not None:
+            body["lora"] = [{"id": 0, "scale": lora}]
+        res = json.loads(self._post(f"{self.base_url}/completion", json.dumps(body).encode("utf-8"), PREFILL_TIMEOUT_S))
+        return int(res.get("timings", {}).get("prompt_n", 0))
 
     def _checked(self, lines, start, state) -> Iterator:
         t = self.cfg.HTTP_TIMEOUT
