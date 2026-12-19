@@ -25,6 +25,16 @@ _END = object()
 _NOTICES = frozenset({SEARCH_NOTICE, SEARCH_WAIT_NOTICE, PAGE_NOTICE})  # 返答の前のお知らせ (話したに数えない)
 
 
+# 操作しなかった発話への普通の返答で、操作成功を作り話にしない。
+CONTROL_NOTE = "\n今回は家電操作を実行していません。家電を操作したと答えないでください。"
+
+
+def with_control_note(messages: list[dict]) -> list[dict]:
+    if messages and messages[0]["role"] == "system":
+        return [dict(messages[0], content=messages[0]["content"] + CONTROL_NOTE)] + messages[1:]
+    return [{"role": "system", "content": CONTROL_NOTE}] + messages
+
+
 class ResponsePipeline:
     """synthesize(text)->wav / llm_stream(messages)->tokens / cancel_tts() は同期ブロッキング関数。
     emit(msg) は WS 向けメッセージ、on_audio(epoch, utt_id, chunk_id, text, wav) は音声チャンク出力。"""
@@ -115,12 +125,7 @@ class ResponsePipeline:
                 if answer and self.epoch.is_current(ep):
                     yield answer
                 return
-            # 操作しなかった発話への普通の返答で、操作成功を作り話にしない。
-            note = "\n今回は家電操作を実行していません。家電を操作したと答えないでください。"
-            if messages and messages[0]["role"] == "system":
-                messages = [dict(messages[0], content=messages[0]["content"] + note)] + messages[1:]
-            else:
-                messages = [{"role": "system", "content": note}] + messages
+            messages = with_control_note(messages)
         summarize = getattr(page, "summarize", None)
         if summarize is not None and isinstance(last, str) and wants_summary(last):
             yield from self._summary_clauses(summarize, ep, emit)
@@ -129,9 +134,7 @@ class ResponsePipeline:
             yield from self._page_clauses(messages, page, shot, ep, emit)
             return
         links = list(self.links) if search is not None else []
-        first = messages
-        if search is not None:
-            first = with_search_rule(with_link_rule(messages) if links else messages)
+        first = self._with_rules(messages, search is not None, links)
         if length_hint:
             first = with_chat_note(first)
         toks = iter(self._llm(first))
@@ -152,6 +155,17 @@ class ResponsePipeline:
             kind, after = yield from self._before_mark(clause, links)
             if kind is not None:
                 yield from self._mark_clauses(kind, after, messages, links, search, ep, emit)
+
+    @staticmethod
+    def _with_rules(messages: list[dict], search: bool, links: list[dict]) -> list[dict]:
+        return with_search_rule(with_link_rule(messages) if links else messages) if search else messages
+
+    def first_messages(self, messages: list[dict], search: bool, control: bool) -> list[dict]:
+        """通常応答で最初に LLM へ渡す形 (system の注意・指示まで)。先読み (clients.LlmClient.prefill) が使う。
+        長さの目安は最後の利用者発話に付くので含まない。"""
+        if control:
+            messages = with_control_note(messages)
+        return self._with_rules(messages, search, list(self.links) if search else [])
 
     def _summary_clauses(self, summarize: Callable[[], dict | None], ep: int, emit: Callable[[dict], None]):
         """見ているページの要約は ChatGPT のタブで開く (LLM は呼ばない)。"""

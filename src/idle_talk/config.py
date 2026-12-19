@@ -230,16 +230,20 @@ class LlmLaunch(NamedTuple):
     mmproj: str = ""    # 画像エンコーダ (mmproj)。指定するとドラマモードで画面も見る
     image_max_tokens: int = 0  # 画像 1 枚のトークン上限。0 なら llama-server の既定
     lora: str = ""      # LoRA アダプタ (GGUF)。personas.toml で lora = true のペルソナの応答にだけ効く (村山弁など)
+    # SWA のキャッシュを全長で持つ (--swa-full)。Gemma 4 は無いと前の要求の KV を使い回すたびに約 0.7 秒かかる
+    swa_full: bool = False
+    prefill: bool = False  # 利用者が話し始めたら system + 履歴を先に LLM の KV キャッシュへ入れておく
 
 
 def load_llm_launch(path: str | Path = SETTINGS_FILE) -> LlmLaunch:
     """[llm] を読む。無ければ既定値 (監督なし)。型違い・未知キーは ValueError。"""
     raw = _read_section(path, "llm", LlmLaunch._fields)
     for k, v in raw.items():
-        want = str if k in ("server", "model", "mmproj", "lora") else int
+        want = str if k in ("server", "model", "mmproj", "lora") else bool if k in ("swa_full", "prefill") else int
         low = -1 if k == "main_gpu" else 0
         if type(v) is not want or (want is int and v < low):
-            raise ValueError(f"[llm].{k} must be a {'string' if want is str else 'non-negative int'}: {v!r}")
+            kind = {str: "string", bool: "boolean"}.get(want, "non-negative int")
+            raise ValueError(f"[llm].{k} must be a {kind}: {v!r}")
     return LlmLaunch(**raw)
 
 
