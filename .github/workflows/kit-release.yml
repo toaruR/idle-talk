@@ -1,4 +1,4 @@
-# knowledge-kit:managed file=kit-release version=1.18.1
+# knowledge-kit:managed file=kit-release version=1.21.1
 # このファイルは knowledge-kit の install_kit.py が管理し、キット更新時に上書きします。
 # 設定は .github/kit-release.json で変えてください(使い方: docs/guides/knowledge-kit-usage.md)。
 # 無効化: python <キット>/install_kit.py <このリポジトリ> --disable-release-workflow
