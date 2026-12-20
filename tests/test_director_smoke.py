@@ -171,6 +171,15 @@ def test_start_web_serves_dir_and_ws_port(tmp_path):
         httpd.server_close()
 
 
+def test_ui_with_speaker_falls_back_to_first_voice():
+    from idle_talk.main import ui_with_speaker
+    voices = [{"id": 0, "name": "chibi-tts yamato"}, {"id": 1, "name": "chibi-tts mio"}]
+    assert ui_with_speaker({"speaker": 497929760, "on": True}, voices) == {"speaker": 0, "on": True}  # AivisSpeech の番号
+    assert ui_with_speaker({"speaker": 1}, voices) == {"speaker": 1}
+    assert ui_with_speaker({"speaker": 497929760}, []) == {"speaker": 497929760}  # 一覧が取れない間はそのまま
+    assert ui_with_speaker({"on": True}, voices) == {"on": True}
+
+
 def test_start_web_refetches_speakers_until_available(tmp_path):
     import http.client
     from idle_talk.main import SpeakerChoices, start_web

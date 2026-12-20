@@ -268,6 +268,16 @@ def ui_defaults(cfg: Config) -> dict:
             "quiet_start": cfg.quiet_start, "quiet_end": cfg.quiet_end}
 
 
+def ui_with_speaker(ui: dict, choices: list[dict]) -> dict:
+    """既定の声が選択肢に無ければ先頭の声にする。AivisSpeech の番号のまま chibi-tts に替えると画面の欄が空になり、
+    ブラウザが speaker: null を送って ui が丸ごと 5006 で捨てられた (2026-12-20)。"""
+    ids = [c.get("id") for c in choices]
+    if not ids or "speaker" not in ui or ui["speaker"] in ids:
+        return ui
+    log.warning("speaker %s is not in the voice list; using %s", ui["speaker"], ids[0])
+    return ui | {"speaker": ids[0]}
+
+
 def start_web(port: int, ws_port: int, ui: dict | None = None, speakers: list[dict] | SpeakerChoices | None = None,
               root: Path = WEB_DIR, personas: list[dict] | None = None,
               vision: Callable[[], bool] = lambda: False, follow_window: bool = False,
@@ -280,7 +290,7 @@ def start_web(port: int, ws_port: int, ui: dict | None = None, speakers: list[di
     file:// だと Origin が null で WS に拒否されるため、ブラウザはこの URL から開く。"""
     def config() -> bytes:  # 声の一覧は AivisSpeech が後から起動したときのため要求ごとに取る
         choices = speakers.get() if isinstance(speakers, SpeakerChoices) else speakers or []
-        return json.dumps({"ws_port": ws_port, "ui": ui or {}, "speakers": choices,
+        return json.dumps({"ws_port": ws_port, "ui": ui_with_speaker(ui or {}, choices), "speakers": choices,
                            "personas": personas or [], "vision": vision(),
                            "follow_window": follow_window, "camera_browser": camera_browser}).encode("utf-8")
 
