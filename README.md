@@ -45,7 +45,7 @@ Windows PC に常駐して、日本語で気軽に雑談できる音声アプリ
    move data\models\sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01 data\models\reazonspeech
    ```
    - **（任意）Haas-ja も使うなら**、GPU 版の onnxruntime とモデルを入れる（下の「音声認識の切り換え」）。
-3. **[idle_talk.toml](idle_talk.toml) の `[llm]` を自分の環境に合わせる**
+3. **[idle_talk.sample.toml](idle_talk.sample.toml) を `idle_talk.toml` にコピーし、`[llm]` を自分の環境に合わせる**（`idle_talk.toml` は手元の設定なので git に入れない）
    ```toml
    [llm]
    server = "D:/tools/llama.cpp/llama-server.exe"

@@ -424,4 +424,4 @@ def test_repo_settings_search_loads():
     from pathlib import Path
 
     from idle_talk.config import load_search
-    load_search(Path(__file__).resolve().parents[1] / "idle_talk.toml")
+    load_search(Path(__file__).resolve().parents[1] / "idle_talk.sample.toml")

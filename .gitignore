@@ -32,6 +32,9 @@ data/
 .bm25_sessions.db-shm
 .bm25_sessions.json
 
+# 手元の設定 (ひな形は idle_talk.sample.toml)
+idle_talk.toml
+
 # カメラモードのソース (パスワードを含む)
 cameras.toml
 
