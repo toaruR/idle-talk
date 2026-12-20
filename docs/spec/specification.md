@@ -790,7 +790,7 @@ LLM の停止と再起動:
   - 600s の窓の中で最大 3 回まで再起動する。
   - 4 回目は再起動しない。Director を休止 (`rest`) に移し、警告ログを出す。
 - 再起動が働くのは、Director が llama-server を起動した場合だけである。
-- `idle_talk.toml` の `[llm]` のキー: `server` (実行ファイル)、`model` (gguf パス)、`ngl`、`ctx`、`main_gpu`、`mmproj`、`image_max_tokens`、`lora`、`swa_full`・`prefill` (「応答パイプライン」の発話中の先読み)。
+- `idle_talk.toml` の `[llm]` のキー: `server` (実行ファイル)、`model` (gguf パス)、`ngl`、`ctx`、`main_gpu`、`mmproj`、`image_max_tokens`、`lora`、`swa_full`・`prefill` (「応答パイプライン」の発話中の先読み)、`cache_ram` (プロンプトキャッシュの上限 MiB。llama-server の `--cache-ram`。既定 -1 は渡さず llama-server の既定 8192。`--swa-full` では 1 件 200〜340MiB で、8192 だと llama-server の RAM が約 19GB になった。2026-12-20)。
   - `main_gpu` (既定 0、-1 以上): 0 以上なら `-sm none -mg <番号>` を付け、その GPU 1 枚だけに載せる。-1 なら llama-server の自動配置 (複数 GPU に分割) である。GPU1 は既存アプリ優先のためである (設計書 §1.4)。
   - `mmproj` (既定 空): 画像エンコーダ。指定すると `--mmproj` を付け、画像入力を有効にする。
   - `image_max_tokens` (既定 0): `mmproj` があり 1 以上なら `--image-max-tokens` を付ける。0 なら llama-server の既定である。

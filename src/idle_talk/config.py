@@ -233,6 +233,8 @@ class LlmLaunch(NamedTuple):
     # SWA のキャッシュを全長で持つ (--swa-full)。Gemma 4 は無いと前の要求の KV を使い回すたびに約 0.7 秒かかる
     swa_full: bool = False
     prefill: bool = False  # 利用者が話し始めたら system + 履歴を先に LLM の KV キャッシュへ入れておく
+    # 空いた slot の KV を RAM に退避するプロンプトキャッシュの上限 (MiB、--cache-ram)。-1 なら渡さない (llama-server の既定 8192)、0 で使わない
+    cache_ram: int = -1
 
 
 def load_llm_launch(path: str | Path = SETTINGS_FILE) -> LlmLaunch:
@@ -240,7 +242,7 @@ def load_llm_launch(path: str | Path = SETTINGS_FILE) -> LlmLaunch:
     raw = _read_section(path, "llm", LlmLaunch._fields)
     for k, v in raw.items():
         want = str if k in ("server", "model", "mmproj", "lora") else bool if k in ("swa_full", "prefill") else int
-        low = -1 if k == "main_gpu" else 0
+        low = -1 if k in ("main_gpu", "cache_ram") else 0
         if type(v) is not want or (want is int and v < low):
             kind = {str: "string", bool: "boolean"}.get(want, "non-negative int")
             raise ValueError(f"[llm].{k} must be a {kind}: {v!r}")

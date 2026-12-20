@@ -26,6 +26,13 @@ def test_swa_full_and_prefill_config(tmp_path):
     assert launch.swa_full is True and launch.prefill is True
     assert "--swa-full" in build_llama_argv(launch, 8091)
     assert "--swa-full" not in build_llama_argv(LlmLaunch(model="m.gguf"), 8091)
+    assert "--cache-ram" not in build_llama_argv(launch, 8091)  # -1 (既定) なら llama-server の既定に任せる
+    f.write_text('[llm]\nmodel = "m.gguf"\ncache_ram = 6144\n', encoding="utf-8")
+    argv = build_llama_argv(load_llm_launch(f), 8091)
+    assert argv[argv.index("--cache-ram") + 1] == "6144"
+    f.write_text('[llm]\ncache_ram = -2\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="cache_ram"):
+        load_llm_launch(f)
     f.write_text('[llm]\nprefill = 1\n', encoding="utf-8")
     with pytest.raises(ValueError, match="boolean"):
         load_llm_launch(f)

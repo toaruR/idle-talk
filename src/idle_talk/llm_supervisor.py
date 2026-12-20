@@ -36,6 +36,8 @@ def build_llama_argv(launch: LlmLaunch, port: int) -> list[str]:
     # LoRA は読み込むだけで効かせず、要求の "lora" で効かせる (personas.toml の lora = true のペルソナだけ)
     lora = ["--lora", launch.lora, "--lora-init-without-apply"] if launch.lora else []
     swa = ["--swa-full"] if launch.swa_full else []
+    if launch.cache_ram >= 0:  # 既定 8192MiB だと --swa-full の KV (1 件 200〜340MiB) で上限まで溜まり RAM 19GB になった
+        swa += ["--cache-ram", str(launch.cache_ram)]
     return [launch.server, "-m", launch.model, "--host", "127.0.0.1", "--port", str(port),
             "-ngl", str(launch.ngl), "-c", str(launch.ctx), *gpu, *vision, *lora, *swa,
             "--jinja", "--chat-template-kwargs", NO_THINK_KWARGS]
