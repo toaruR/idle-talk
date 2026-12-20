@@ -4,7 +4,8 @@ python -m idle_talk.chibi_server --config idle_talk.toml [--port N] [--pid-file 
 
 [chibi].on なら ctl start が AivisSpeech の代わりにこれを [ports].tts で起動する。idle-talk の TtsClient
 (/audio_query -> /synthesis) と [voice_fx] はそのまま使える。chibi-tts (simulacra-inc/chibi-tts、Apache-2.0) は
-4.5M パラメータで CPU で動き、声は yamato と mio の 2 つだけ (docs/research/2026-12-20-chibi-tts.md)。
+4.5M パラメータで CPU で動く。声はモデルの config の voices (公開版は yamato と mio、add-voice で足した声も)
+で、話者 ID はその順番 (0, 1, ...)。比較は docs/research/2026-12-20-chibi-tts.md。
 
 声パラメータの対応: speedScale -> speed、pitchScale -> pitch_shift (log F0 に足す。AivisSpeech と同じ単位)、
 intonationScale -> pitch_range、volumeScale -> 音量の倍率、pre/postPhonemeLength -> 前後の無音。
@@ -33,7 +34,7 @@ import numpy as np
 log = logging.getLogger("idle_talk.chibi_server")
 
 RATE = 24000  # chibi-tts の出力 (clients.TTS_RATE と同じ)
-VOICES = {"yamato": 0, "mio": 1}  # 話者 ID (AivisSpeech のスタイル ID とは重ならない小さい数)
+VOICES = {"yamato": 0, "mio": 1}  # 公開版の声と話者 ID (AivisSpeech のスタイル ID とは重ならない小さい数)
 SPEAKER_UUID = "chibi-tts"
 VERSION = "chibi-tts-0.1.0"
 MAX_TEXT = 1000  # 1 回の /audio_query の上限字数 (idle-talk は 1 文ずつ送る)
@@ -54,8 +55,8 @@ def _clip(v: object, lo: float, hi: float, default: float) -> float:
     return default if not np.isfinite(f) else min(hi, max(lo, f))
 
 
-def voice_of(speaker: int, default: str) -> str:
-    for name, sid in VOICES.items():
+def voice_of(speaker: int, default: str, voices: dict[str, int] = VOICES) -> str:
+    for name, sid in voices.items():
         if sid == speaker:
             return name
     return default
@@ -86,12 +87,12 @@ def render(synth: Synth, query: dict, voice: str) -> bytes:
     return out.getvalue()
 
 
-def speakers_json() -> list[dict]:
+def speakers_json(voices: dict[str, int] = VOICES) -> list[dict]:
     return [{"name": "chibi-tts", "speaker_uuid": SPEAKER_UUID, "version": VERSION,
-             "styles": [{"name": n, "id": i, "type": "talk"} for n, i in VOICES.items()]}]
+             "styles": [{"name": n, "id": i, "type": "talk"} for n, i in voices.items()]}]
 
 
-def make_handler(synth: Synth, default_voice: str) -> type[BaseHTTPRequestHandler]:
+def make_handler(synth: Synth, default_voice: str, voices: dict[str, int] = VOICES) -> type[BaseHTTPRequestHandler]:
     lock = threading.Lock()  # torch のスレッドを取り合わないよう合成は 1 本ずつ
 
     class Handler(BaseHTTPRequestHandler):
@@ -116,7 +117,7 @@ def make_handler(synth: Synth, default_voice: str) -> type[BaseHTTPRequestHandle
             if path == "/version":
                 self._json(200, VERSION)
             elif path == "/speakers":
-                self._json(200, speakers_json())
+                self._json(200, speakers_json(voices))
             else:
                 self._err(404, "not found")
 
@@ -144,7 +145,7 @@ def make_handler(synth: Synth, default_voice: str) -> type[BaseHTTPRequestHandle
                 except ValueError as e:
                     self._err(400, f"bad query: {e}")
                     return
-                voice = voice_of(speaker, default_voice)
+                voice = voice_of(speaker, default_voice, voices)
                 t = time.perf_counter()
                 try:
                     with lock:
@@ -162,8 +163,8 @@ def make_handler(synth: Synth, default_voice: str) -> type[BaseHTTPRequestHandle
     return Handler
 
 
-def load_synth(src: Path, model_dir: Path, yomi_dir: Path, threads: int) -> Synth:
-    """chibi-tts と chibi-yomi を読み込んで合成関数を返す。読めない文 (記号だけ等) は無音。"""
+def load_synth(src: Path, model_dir: Path, yomi_dir: Path, threads: int, voice: str) -> tuple[Synth, dict[str, int]]:
+    """chibi-tts と chibi-yomi を読み込み、合成関数と声の一覧 (名前 -> 話者 ID) を返す。読めない文 (記号だけ等) は無音。"""
     for pkg in ("chibi-tts", "chibi-yomi"):
         sys.path.insert(0, str(src / pkg / "src"))
     import torch  # noqa: PLC0415 — [chibi].python の Python にだけある
@@ -176,6 +177,9 @@ def load_synth(src: Path, model_dir: Path, yomi_dir: Path, threads: int) -> Synt
     yomi = reader(str(yomi_dir), str(yomi_dir / "words.tsv"))
     if model.config.sample_rate != RATE:
         raise ValueError(f"chibi-tts sample rate {model.config.sample_rate} != {RATE}")
+    voices = {name: i for i, name in enumerate(model.config.voices)}
+    if voice not in voices:
+        raise ValueError(f"[chibi].voice {voice!r} is not in the model {model_dir} ({', '.join(voices)})")
 
     def synth(text: str, voice: str, speed: float, pitch: float, rng: float) -> np.ndarray:
         try:
@@ -184,8 +188,8 @@ def load_synth(src: Path, model_dir: Path, yomi_dir: Path, threads: int) -> Synt
             return np.zeros(0, dtype=np.float32)
         return w.numpy()
 
-    synth("準備。", "mio", 1.0, 0.0, 1.0)  # 初回の遅れをここで済ませる
-    return synth
+    synth("準備。", voice, 1.0, 0.0, 1.0)  # 初回の遅れをここで済ませる
+    return synth, voices
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,9 +208,10 @@ def main(argv: list[str] | None = None) -> int:
         return Path(s) if Path(s).is_absolute() else base / s
 
     t = time.perf_counter()
-    synth = load_synth(path(c.src), path(c.model_dir), path(c.yomi_dir), c.threads)
-    log.info("chibi-tts loaded in %.1fs (voice=%s threads=%d)", time.perf_counter() - t, c.voice, c.threads)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(synth, c.voice))
+    synth, voices = load_synth(path(c.src), path(c.model_dir), path(c.yomi_dir), c.threads, c.voice)
+    log.info("chibi-tts loaded in %.1fs (voice=%s threads=%d voices=%s)", time.perf_counter() - t, c.voice, c.threads,
+             ",".join(f"{n}={i}" for n, i in voices.items()))
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(synth, c.voice, voices))
     if args.pid_file:
         Path(args.pid_file).write_text(str(os.getpid()))
     log.info("chibi_server listening on 127.0.0.1:%d", port)

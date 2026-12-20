@@ -235,7 +235,8 @@ flowchart LR
 
 - `[chibi].on` なら、ctl は AivisSpeech の代わりに `idle_talk.chibi_server` (chibi-tts、CPU) を `[ports].tts` で起動する。PID は同じ `aivisspeech.pid`、ログは `chibi_tts.log`。
 - chibi_server は AivisSpeech と同じ `/version`・`/speakers`・`/audio_query`・`/synthesis` を返すので、`TtsClient` と `[voice_fx]` は変えない。
-- 話者 ID は yamato = 0、mio = 1。それ以外の ID (AivisSpeech の ID のままの設定) は `[chibi].voice` で読む。
+- 話者 ID はモデルの config の voices の順 (公開版は yamato = 0、mio = 1。`data/models/chibi-tts-morioki` は morioki = 2 も)。それ以外の ID (AivisSpeech の ID のままの設定) は `[chibi].voice` で読み、モデルに無い声なら起動時に落ちる。
+- morioki は AivisSpeech の morioki を教師にして add-voice で足した (`tools/chibi_teacher.py`・`tools/chibi_addvoice.py`)。
 - `pause` (`pauseLengthScale`)・`tempo_dynamics` は効かない。合成は 1 本ずつ (ロック)。torch は `[chibi].python` の Python で動く。
 - 比較は `docs/research/2026-12-20-chibi-tts.md`。
 

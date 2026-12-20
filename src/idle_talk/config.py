@@ -270,7 +270,7 @@ class Chibi(NamedTuple):
     src: str = ".cache/chibi"  # chibi-tts / chibi-yomi のソース (<src>/chibi-tts/src など)
     model_dir: str = "data/models/chibi-tts"
     yomi_dir: str = "data/models/chibi-yomi"  # words.tsv もここ
-    voice: str = "mio"   # 一覧に無い話者 ID のときの声 (yamato / mio)
+    voice: str = "mio"   # 一覧に無い話者 ID のときの声 (モデルの voices のどれか。公開版は yamato / mio)
     threads: int = 2     # torch の CPU スレッド数 (1〜32)
 
 
@@ -281,8 +281,8 @@ def load_chibi(path: str | Path = SETTINGS_FILE) -> Chibi:
         want = bool if k == "on" else int if k == "threads" else str
         if type(v) is not want:
             raise ValueError(f"[chibi].{k} must be a {want.__name__}: {v!r}")
-    if "voice" in raw and raw["voice"] not in ("yamato", "mio"):
-        raise ValueError(f"[chibi].voice must be yamato or mio: {raw['voice']!r}")
+    if "voice" in raw and not (raw["voice"].isascii() and raw["voice"].replace("-", "").replace("_", "").isalnum()):
+        raise ValueError(f"[chibi].voice must be a voice name of the model (letters, digits, - and _): {raw['voice']!r}")
     if "threads" in raw and not 1 <= raw["threads"] <= 32:
         raise ValueError(f"[chibi].threads must be in [1, 32]: {raw['threads']!r}")
     return Chibi(**raw)

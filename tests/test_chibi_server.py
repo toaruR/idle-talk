@@ -103,7 +103,7 @@ def test_load_chibi(tmp_path):
     assert load_chibi(f) == Chibi(on=True, voice="yamato", threads=4)
 
 
-@pytest.mark.parametrize("body", ['[chibi]\non = 1\n', '[chibi]\nvoice = "morioki"\n', '[chibi]\nthreads = 0\n',
+@pytest.mark.parametrize("body", ['[chibi]\non = 1\n', '[chibi]\nvoice = "も り"\n', '[chibi]\nthreads = 0\n',
                                   '[chibi]\nvoise = "mio"\n'])
 def test_load_chibi_rejects(tmp_path, body):
     f = tmp_path / "c.toml"
@@ -130,3 +130,11 @@ def test_start_launches_chibi_server(tmp_path, monkeypatch, capsys):
     assert argv[0] == str(tmp_path / "venv/py.exe") and argv[1:3] == ["-m", "idle_talk.chibi_server"]
     assert log == tmp_path / "chibi_tts.log" and (tmp_path / ctl.AIVIS_PID_FILE).read_text() == "4321"
     assert "chibi-tts: started" in capsys.readouterr().out
+
+
+def test_voices_from_model():
+    voices = {"yamato": 0, "mio": 1, "morioki": 2}  # add-voice で足した声はモデルの voices の順
+    assert cs.voice_of(2, "mio", voices) == "morioki"
+    assert cs.voice_of(497929760, "morioki", voices) == "morioki"
+    styles = cs.speakers_json(voices)[0]["styles"]
+    assert [(s["name"], s["id"]) for s in styles] == [("yamato", 0), ("mio", 1), ("morioki", 2)]
