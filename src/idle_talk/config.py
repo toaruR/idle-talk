@@ -271,7 +271,15 @@ class Chibi(NamedTuple):
     model_dir: str = "data/models/chibi-tts"
     yomi_dir: str = "data/models/chibi-yomi"  # words.tsv もここ
     voice: str = "mio"   # 一覧に無い話者 ID のときの声 (モデルの voices のどれか。公開版は yamato / mio)
-    threads: int = 2     # torch の CPU スレッド数 (1〜32)
+    threads: int = 2     # torch の CPU スレッド数 (1〜32)。engine = "runtime" では使わない (1 スレッド)
+    engine: str = "torch"  # torch: chibi-tts の PyTorch。runtime: chibi-runtime (WebAssembly) を Node.js で動かす
+    node: str = "node"     # engine = "runtime" の Node.js (22 以上)
+    runtime_dir: str = ".cache/chibi-runtime/package"  # npm の chibi-runtime を展開したフォルダ (js/・dist/)
+    weights: str = "int4"  # engine = "runtime" の重み。<model_dir>/chibi-tts-<weights>.gguf と <yomi_dir>/chibi-yomi-<weights>.gguf
+
+
+CHIBI_ENGINES = ("torch", "runtime")
+CHIBI_WEIGHTS = ("int4", "int8")
 
 
 def load_chibi(path: str | Path = SETTINGS_FILE) -> Chibi:
@@ -285,6 +293,10 @@ def load_chibi(path: str | Path = SETTINGS_FILE) -> Chibi:
         raise ValueError(f"[chibi].voice must be a voice name of the model (letters, digits, - and _): {raw['voice']!r}")
     if "threads" in raw and not 1 <= raw["threads"] <= 32:
         raise ValueError(f"[chibi].threads must be in [1, 32]: {raw['threads']!r}")
+    if raw.get("engine", "torch") not in CHIBI_ENGINES:
+        raise ValueError(f"[chibi].engine must be one of {', '.join(CHIBI_ENGINES)}: {raw['engine']!r}")
+    if raw.get("weights", "int4") not in CHIBI_WEIGHTS:
+        raise ValueError(f"[chibi].weights must be one of {', '.join(CHIBI_WEIGHTS)}: {raw['weights']!r}")
     return Chibi(**raw)
 
 

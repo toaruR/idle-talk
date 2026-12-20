@@ -138,3 +138,74 @@ def test_voices_from_model():
     assert cs.voice_of(497929760, "morioki", voices) == "morioki"
     styles = cs.speakers_json(voices)[0]["styles"]
     assert [(s["name"], s["id"]) for s in styles] == [("yamato", 0), ("mio", 1), ("morioki", 2)]
+
+
+FAKE_WORKER = r'''
+import base64, json, struct, sys
+print(json.dumps({"ready": True, "voices": ["yamato", "mio", "morioki"], "sample_rate": 24000, "memory_mb": 15.0}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["text"] == "die":
+        sys.exit(3)
+    if req["text"] == "bad":
+        print(json.dumps({"ok": False, "error": "boom"}), flush=True)
+        continue
+    n = 240
+    pcm = base64.b64encode(struct.pack("<%df" % n, *([req["speed"] / 10] * n))).decode()
+    print(json.dumps({"ok": True, "samples": n, "pcm": pcm, "memory_mb": 16.0, "echo": req}), flush=True)
+'''
+
+
+def test_runtime_worker_protocol(tmp_path):
+    import sys
+    fake = tmp_path / "w.py"
+    fake.write_text(FAKE_WORKER, encoding="utf-8")
+    w = cs.RuntimeWorker([sys.executable, str(fake)])
+    try:
+        assert w.voices == ["yamato", "mio", "morioki"] and w.memory_mb == 15.0
+        x = w.synth("こんにちは。", 2, 1.2, 0.05, 1.5)
+        assert x.dtype == np.float32 and len(x) == 240 and abs(float(x[0]) - 0.12) < 1e-6 and w.memory_mb == 16.0
+        with pytest.raises(RuntimeError, match="boom"):
+            w.synth("bad", 0, 1.0, 0.0, 1.0)
+        with pytest.raises(RuntimeError, match="no answer"):
+            w.synth("die", 0, 1.0, 0.0, 1.0)
+        assert len(w.synth("また。", 0, 1.0, 0.0, 1.0)) == 240  # 落ちたら次の要求で起動し直す
+    finally:
+        w.close()
+
+
+def test_load_chibi_engine(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text('[chibi]\non = true\nengine = "runtime"\nweights = "int8"\nnode = "C:/node/node.exe"\n', encoding="utf-8")
+    c = load_chibi(f)
+    assert (c.engine, c.weights, c.node) == ("runtime", "int8", "C:/node/node.exe")
+    for body in ('[chibi]\nengine = "onnx"\n', '[chibi]\nweights = "f16"\n'):
+        f.write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_chibi(f)
+
+
+def test_runtime_engine_uses_idle_talk_python(tmp_path):
+    import sys
+    f = tmp_path / "c.toml"
+    f.write_text('[chibi]\non = true\npython = "venv/py.exe"\nengine = "runtime"\n', encoding="utf-8")
+    assert ctl.chibi_python(f) == sys.executable
+
+
+REPO = __import__("pathlib").Path(__file__).resolve().parents[1]
+RUNTIME = REPO / ".cache/chibi-runtime/package"
+TTS_GGUF = REPO / "data/models/chibi-tts-morioki/chibi-tts-int4.gguf"
+YOMI = REPO / "data/models/chibi-yomi"
+
+
+@pytest.mark.skipif(not (RUNTIME.exists() and TTS_GGUF.exists() and (YOMI / "chibi-yomi-int4.gguf").exists())
+                    or __import__("shutil").which("node") is None, reason="chibi-runtime / GGUF / node が無い")
+def test_runtime_synth_real():
+    synth, voices = cs.load_runtime_synth("node", RUNTIME, TTS_GGUF, YOMI / "chibi-yomi-int4.gguf", YOMI / "words.tsv",
+                                          "morioki")
+    assert voices == {"yamato": 0, "mio": 1, "morioki": 2}
+    x = synth("今日はいい天気ですね。", "morioki", 1.0, 0.0, 1.0)
+    assert 0.8 * cs.RATE < len(x) < 4 * cs.RATE and 0.05 < float(np.abs(x).max()) <= 1.0
+    assert len(synth("！？", "mio", 1.0, 0.0, 1.0)) == 0  # 読めない文は無音
+    slow = synth("今日はいい天気ですね。", "morioki", 0.8, 0.0, 1.0)
+    assert len(slow) > len(x)

@@ -238,6 +238,7 @@ flowchart LR
 - 話者 ID はモデルの config の voices の順 (公開版は yamato = 0、mio = 1。`data/models/chibi-tts-morioki` は morioki = 2 も)。それ以外の ID (AivisSpeech の ID のままの設定) は `[chibi].voice` で読み、モデルに無い声なら起動時に落ちる。
 - morioki は AivisSpeech の morioki を教師にして add-voice で足した (`tools/chibi_teacher.py`・`tools/chibi_addvoice.py`)。
 - `pause` (`pauseLengthScale`)・`tempo_dynamics` は効かない。合成は 1 本ずつ (ロック)。torch は `[chibi].python` の Python で動く。
+- 推論は `[chibi].engine` で選ぶ。`torch` は `[chibi].python` の PyTorch で、`runtime` は chibi-runtime 0.2.0 (Rust の WebAssembly) を Node.js の子プロセス (`chibi_runtime_worker.mjs`) で動かす。runtime は 1 行 1 つの JSON で 1 文ずつ合成し、波形は float32 の base64 で返す。ワーカーが落ちたら次の要求で起動し直す。モデルは GGUF (`<model_dir>/chibi-tts-<weights>.gguf`・`<yomi_dir>/chibi-yomi-<weights>.gguf`)。runtime は torch が要らないので、ctl は `[chibi].python` によらず idle-talk と同じ Python で chibi_server を起動する。
 - 比較は `docs/research/2026-12-20-chibi-tts.md`。
 
 話者:

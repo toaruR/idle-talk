@@ -12,14 +12,18 @@ intonationScale -> pitch_range、volumeScale -> 音量の倍率、pre/postPhonem
 pauseLengthScale・tempoDynamicsScale は chibi に無いので無視する。
 一覧に無い話者 ID (AivisSpeech の ID のままの設定) は [chibi].voice で読む。
 torch と chibi-tts は [chibi].python の Python で、[chibi].src のソースから読む (pip には入れない)。
+[chibi].engine = "runtime" なら torch を使わず、chibi-runtime (WebAssembly) を Node.js の子プロセス
+(chibi_runtime_worker.mjs) で動かす。モデルは GGUF (<model_dir>/chibi-tts-<weights>.gguf。作り方は docs/research/2026-12-20-chibi-tts.md)。
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -93,7 +97,7 @@ def speakers_json(voices: dict[str, int] = VOICES) -> list[dict]:
 
 
 def make_handler(synth: Synth, default_voice: str, voices: dict[str, int] = VOICES) -> type[BaseHTTPRequestHandler]:
-    lock = threading.Lock()  # torch のスレッドを取り合わないよう合成は 1 本ずつ
+    lock = threading.Lock()  # torch のスレッドを取り合わないよう (runtime はワーカーが 1 本なので) 合成は 1 本ずつ
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: object) -> None:
@@ -192,6 +196,93 @@ def load_synth(src: Path, model_dir: Path, yomi_dir: Path, threads: int, voice: 
     return synth, voices
 
 
+WORKER = Path(__file__).with_name("chibi_runtime_worker.mjs")
+WORKER_READY_S = 30.0  # ワーカーの起動 (モデル読込) 待ちの上限
+
+
+class RuntimeWorker:
+    """chibi_runtime_worker.mjs の子プロセス。1 行 1 つの JSON で 1 文ずつ合成する。落ちたら次の要求で起動し直す。"""
+
+    def __init__(self, argv: list[str]) -> None:
+        self.argv = argv
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.voices: list[str] = []
+        self.memory_mb = 0.0
+        self.start()
+
+    def start(self) -> None:
+        self.close()
+        try:  # ワーカーのエラーは chibi_server のログ (chibi_tts.log) へ。標準エラーが無ければ捨てる
+            err: int = sys.stderr.fileno()
+        except (AttributeError, OSError, ValueError):
+            err = subprocess.DEVNULL
+        self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        ready = self._read(WORKER_READY_S)
+        if not ready.get("ready"):
+            raise RuntimeError(f"chibi-runtime worker did not start: {ready}")
+        if ready.get("sample_rate") != RATE:
+            raise ValueError(f"chibi-runtime sample rate {ready.get('sample_rate')} != {RATE}")
+        self.voices = [str(v) for v in ready["voices"]]
+        self.memory_mb = float(ready.get("memory_mb", 0.0))
+
+    def _read(self, timeout: float | None = None) -> dict:
+        assert self.proc is not None and self.proc.stdout is not None
+        box: list[bytes] = []
+        t = threading.Thread(target=lambda: box.append(self.proc.stdout.readline()), daemon=True)  # type: ignore[union-attr]
+        t.start()
+        t.join(timeout)
+        if not box or not box[0]:
+            code = self.proc.poll()
+            self.close()
+            raise RuntimeError(f"chibi-runtime worker gave no answer (exit {code})")
+        return json.loads(box[0])
+
+    def synth(self, text: str, voice: int, speed: float, pitch: float, rng: float) -> np.ndarray:
+        if self.proc is None or self.proc.poll() is not None:
+            self.start()
+        assert self.proc is not None and self.proc.stdin is not None
+        req = {"text": text, "voice": voice, "speed": speed, "pitch_shift": pitch, "pitch_range": rng}
+        try:
+            self.proc.stdin.write(json.dumps(req, ensure_ascii=False).encode("utf-8") + b"\n")
+            self.proc.stdin.flush()
+        except OSError as e:
+            self.close()
+            raise RuntimeError(f"chibi-runtime worker is gone: {e}") from e
+        res = self._read(WORKER_READY_S)
+        if not res.get("ok"):
+            raise RuntimeError(str(res.get("error", "synthesis failed")))
+        self.memory_mb = float(res.get("memory_mb", self.memory_mb))
+        return np.frombuffer(base64.b64decode(res["pcm"]), dtype="<f4")
+
+    def close(self) -> None:
+        if self.proc is not None:
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+                self.proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                self.proc.kill()
+            self.proc = None
+
+
+def load_runtime_synth(node: str, runtime_dir: Path, tts_gguf: Path, yomi_gguf: Path, words: Path,
+                       voice: str) -> tuple[Synth, dict[str, int]]:
+    """chibi-runtime のワーカーを起動し、合成関数と声の一覧 (名前 -> 話者 ID) を返す。読めない文は無音。"""
+    for f in (runtime_dir / "js" / "tts.mjs", tts_gguf, yomi_gguf, words):
+        if not f.exists():
+            raise FileNotFoundError(f"chibi-runtime: {f} is missing")
+    worker = RuntimeWorker([node, str(WORKER), str(runtime_dir), str(tts_gguf), str(yomi_gguf), str(words)])
+    voices = {name: i for i, name in enumerate(worker.voices)}
+    if voice not in voices:
+        worker.close()
+        raise ValueError(f"[chibi].voice {voice!r} is not in the model {tts_gguf} ({', '.join(voices)})")
+
+    def synth(text: str, voice: str, speed: float, pitch: float, rng: float) -> np.ndarray:
+        return worker.synth(text, voices[voice], speed, pitch, rng)
+
+    return synth, voices
+
+
 def main(argv: list[str] | None = None) -> int:
     from .config import SETTINGS_FILE, load_chibi, load_ports  # noqa: PLC0415
     p = argparse.ArgumentParser(prog="idle_talk.chibi_server")
@@ -208,9 +299,14 @@ def main(argv: list[str] | None = None) -> int:
         return Path(s) if Path(s).is_absolute() else base / s
 
     t = time.perf_counter()
-    synth, voices = load_synth(path(c.src), path(c.model_dir), path(c.yomi_dir), c.threads, c.voice)
-    log.info("chibi-tts loaded in %.1fs (voice=%s threads=%d voices=%s)", time.perf_counter() - t, c.voice, c.threads,
-             ",".join(f"{n}={i}" for n, i in voices.items()))
+    if c.engine == "runtime":
+        model, yomi = path(c.model_dir), path(c.yomi_dir)
+        synth, voices = load_runtime_synth(c.node, path(c.runtime_dir), model / f"chibi-tts-{c.weights}.gguf",
+                                           yomi / f"chibi-yomi-{c.weights}.gguf", yomi / "words.tsv", c.voice)
+    else:
+        synth, voices = load_synth(path(c.src), path(c.model_dir), path(c.yomi_dir), c.threads, c.voice)
+    log.info("chibi-tts loaded in %.1fs (engine=%s voice=%s threads=%d voices=%s)", time.perf_counter() - t, c.engine,
+             c.voice, c.threads if c.engine == "torch" else 1, ",".join(f"{n}={i}" for n, i in voices.items()))
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(synth, c.voice, voices))
     if args.pid_file:
         Path(args.pid_file).write_text(str(os.getpid()))

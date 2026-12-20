@@ -128,9 +128,12 @@ def tts_name(config: str | Path) -> str:
 
 
 def chibi_python(config: str | Path) -> str:
-    """[chibi].python。相対パスは設定ファイルのフォルダから解決する。空なら idle-talk と同じ Python。"""
-    py = load_chibi(config).python
-    if not py:
+    """[chibi].python。相対パスは設定ファイルのフォルダから解決する。空なら idle-talk と同じ Python。
+
+    engine = "runtime" は torch が要らないので、python によらず idle-talk と同じ Python で動かす。"""
+    c = load_chibi(config)
+    py = c.python
+    if not py or c.engine == "runtime":
         return sys.executable
     return py if Path(py).is_absolute() else str(Path(config).resolve().parent / py)
 
