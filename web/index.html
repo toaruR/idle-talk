@@ -324,7 +324,9 @@
       pc,
       transcribe,
     };
-    if ($('speaker').options.length) ui.speaker = parseInt($('speaker').value, 10);
+    // 既定の声が一覧に無いと欄が空で NaN (JSON では null) になり、ui が丸ごと 5006 で捨てられる。そのときは送らない
+    const speaker = parseInt($('speaker').value, 10);
+    if (Number.isInteger(speaker)) ui.speaker = speaker;
     if ($('persona').options.length) ui.persona = $('persona').value;
     return ui;
   }

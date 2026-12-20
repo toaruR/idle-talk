@@ -31,6 +31,7 @@ haas15_dir = "data/models/haas-ja-v1.5-fp16"  # haas15 のモデル (third-intel
 #   大きさで重なると空を返す。kanaria も読み込むので RAM が約 0.5GB 増え、認識し直した区間だけ 0.2 秒ほど遅れる。
 #   idle-talk.cmd asr haas15 --fallback kanaria で特殊モード、idle-talk.cmd asr haas15 で通常のモードに戻る (asr_worker だけ入れ替え)。
 fallback = ""
+# fallback = "kanaria"
 gpu = 0               # haas・haas15・cohere を載せる GPU の番号 (nvidia-smi と同じ順)。-1 で CPU (遅い)。haas は重みだけで VRAM 約 2.4GB
 cohere_model = "CohereLabs/cohere-transcribe-2.0-nano"  # cohere のモデル (Nano 450M・VRAM 約 1GB / 2B は CohereLabs/cohere-transcribe-2.0・約 4GB)
 python = ".cache/cohere-venv/Scripts/python.exe"  # asr_worker を動かす Python。空なら idle-talk と同じ Python
@@ -51,7 +52,7 @@ short_reply_s = 0     # 0〜3600 (秒)
 #   梅𡵅弓哥_T3モデル: ノーマル=1159744352
 #   ろてじん（匿名インタビュー風）: ノーマル=1805828384
 #   morioki: ノーマル=497929760
-speaker = 497929760  
+speaker = 0 
 # 声パラメータ (AivisSpeech の audio_query を上書き)。行を消すと AivisSpeech の既定値になる。
 speed = 1.0          # 話速 0.5〜2.0 (既定 1.0。大きいほど速い)
 intonation = 1.0      # スタイルの感情表現の強さ 0.0〜2.0 (既定 1.0。上げすぎると発声が崩れることがある)
@@ -104,8 +105,8 @@ ctx = 4096
 main_gpu = -1          # 載せる GPU の番号 (nvidia-smi と同じ順)。分割せずこの 1 枚に載せる。-1 で自動配置 (複数 GPU に分割)
 mmproj = "D:/models/mmproj-gemma-4-12b-it-qat-q4_0.gguf"  # 画像エンコーダ。指定するとドラマモードの一言・感想で画面も見る (空なら音だけ)
 lora = "D:/models/lora-yamagata-murayama-v3.gguf"  # 村山弁 LoRA 第3版。personas.toml で lora = true のペルソナにだけ効く
-swa_full = false   # true で --swa-full。Gemma 4 は無いと前の要求の KV を使い回すたびに約 0.7 秒かかる (VRAM 約 +0.1GB)
-prefill = false    # true で話し始めに system + 履歴を KV キャッシュへ先に入れる (最初のトークンが約 0.17 秒速い。swa_full と併用)
+swa_full = true    # true で --swa-full。Gemma 4 は無いと前の要求の KV を使い回すたびに約 0.7 秒かかる (VRAM 約 +0.1GB)
+prefill = true     # true で話し始めに system + 履歴を KV キャッシュへ先に入れる (最初のトークンが約 0.17 秒速い。swa_full と併用)
 # image_max_tokens = 0  # 画像 1 枚のトークン上限 (0 = llama-server の既定)。画面は 640x360 で送るので約 106 トークン
 
 [aivis]
@@ -120,7 +121,7 @@ use_gpu = false       # true で GPU 合成 (既定は CPU)。出力は data/aiv
 # (pause・tempo_dynamics は効かない)。声はモデルの voices。[tts].speaker が AivisSpeech の ID のままなら voice で読む。
 # CPU は AivisSpeech の約 1/30、RAM 約 0.7GB (AivisSpeech 約 1.6GB)、1 文 p50 約 0.1 秒 (docs/research/2026-12-20-chibi-tts.md)。
 # 切り換えたら idle-talk.cmd restart。
-on = false
+on = true
 python = ".cache/cohere-venv/Scripts/python.exe"  # torch・soundfile・safetensors の入った Python
 src = ".cache/chibi"                   # chibi-tts / chibi-yomi のソース (chibi-tts de4db62、chibi-yomi 559e49a)
 model_dir = "data/models/chibi-tts-morioki"  # morioki を add-voice で足したモデル (yamato・mio・morioki)。公開版は data/models/chibi-tts (HF 0742bc4)
