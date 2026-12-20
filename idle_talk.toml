@@ -114,6 +114,20 @@ prefill = false    # true で話し始めに system + 履歴を KV キャッシ�
 engine = "C:/Program Files/AivisSpeech/AivisSpeech-Engine/run.exe"
 use_gpu = false       # true で GPU 合成 (既定は CPU)。出力は data/aivisspeech.log
 
+[chibi]
+# on = true で、idle-talk.cmd start / restart が AivisSpeech の代わりに chibi-tts (CPU、4.5M パラメータ) を [ports].tts で起動する。
+# AivisSpeech と同じ API なので [tts] の speed / pitch / intonation / volume / pre_silence / post_silence と [voice_fx] はそのまま効く
+# (pause・tempo_dynamics は効かない)。声は yamato と mio だけ。[tts].speaker が AivisSpeech の ID のままなら voice で読む。
+# CPU は AivisSpeech の約 1/30、RAM 約 0.7GB (AivisSpeech 約 1.6GB)、1 文 p50 約 0.1 秒 (docs/research/2026-12-20-chibi-tts.md)。
+# 切り換えたら idle-talk.cmd restart。
+on = false
+python = ".cache/cohere-venv/Scripts/python.exe"  # torch・soundfile・safetensors の入った Python
+src = ".cache/chibi"                   # chibi-tts / chibi-yomi のソース (chibi-tts de4db62、chibi-yomi 559e49a)
+model_dir = "data/models/chibi-tts"    # simulacra-inc/chibi-tts (HF 0742bc4) の config.json / model.safetensors
+yomi_dir = "data/models/chibi-yomi"    # simulacra-inc/chibi-yomi (HF d76d99c) の config.json / model.safetensors / words.tsv
+voice = "mio"                          # yamato / mio (画面の「声」で選べば ID 0 = yamato、1 = mio)
+threads = 2                            # torch の CPU スレッド数 (1〜32)
+
 [topics]
 # 話題カード: 自発発話の話題に RSS / Atom のニュース見出しを使う (未使用のカードを 1 回の自発発話で 1 枚使う)。
 # フィードの概要が短い記事はリンク先ページの説明文 (og:description) で補う。

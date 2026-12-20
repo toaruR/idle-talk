@@ -27,13 +27,14 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from .config import ASR_ENGINES, ASR_FALLBACKS, FALLBACK_ENGINES, SETTINGS_FILE, load_aivis_launch, load_asr, load_ports
+from .config import (ASR_ENGINES, ASR_FALLBACKS, FALLBACK_ENGINES, SETTINGS_FILE, load_aivis_launch, load_asr,
+                     load_chibi, load_ports)
 from .errors import EXIT_DUPLICATE_LAUNCH
 from .main import DB_FILE, PID_FILE, STOP_FILE
 from .portlock import pid_alive
 
 ASR_PID_FILE = "asr_worker.pid"
-AIVIS_PID_FILE = "aivisspeech.pid"  # ctl が起動した AivisSpeech Engine (エンジン自身は PID ファイルを書かない)
+AIVIS_PID_FILE = "aivisspeech.pid"  # ctl が起動した TTS (AivisSpeech Engine か chibi_server。エンジン自身は書かない)
 AIVIS_READY_TIMEOUT_S = 90.0  # AivisSpeech Engine の起動 (モデル読込) 待ち上限。超えても main は起動する
 START_CHECK_S = 5.0  # 起動直後の失敗 (import エラー・ポート使用中など) を待つ時間
 STOP_TIMEOUT_S = 20.0  # 正常終了の待ち上限。超えたら強制終了
@@ -121,33 +122,54 @@ def tts_ready(base_url: str, timeout: float = 1.0) -> bool:
         return False
 
 
+def tts_name(config: str | Path) -> str:
+    """ctl の表示に使う TTS の名前 ([chibi].on なら chibi-tts)。"""
+    return "chibi-tts" if load_chibi(config).on else "aivisspeech"
+
+
+def chibi_python(config: str | Path) -> str:
+    """[chibi].python。相対パスは設定ファイルのフォルダから解決する。空なら idle-talk と同じ Python。"""
+    py = load_chibi(config).python
+    if not py:
+        return sys.executable
+    return py if Path(py).is_absolute() else str(Path(config).resolve().parent / py)
+
+
 def start_aivis(args: argparse.Namespace, data_dir: Path) -> None:
-    """[aivis].engine があれば AivisSpeech Engine を起動して応答を待つ。失敗しても main は起動する (声なしで動く)。"""
+    """[aivis].engine があれば AivisSpeech Engine を起動して応答を待つ。失敗しても main は起動する (声なしで動く)。
+
+    [chibi].on なら AivisSpeech の代わりに chibi_server (同じ API の chibi-tts) を起動する。"""
     port = load_ports(args.config).tts
     url = f"http://127.0.0.1:{port}"
+    name = tts_name(args.config)
     if tts_ready(url):
-        print("aivisspeech: already running")
+        print(f"{name}: already running")
         return
-    launch = load_aivis_launch(args.config)
-    if not launch.engine:
-        print(f"aivisspeech: not running on port {port} (start it manually, or set [aivis].engine)")
-        return
-    log_path = data_dir / "aivisspeech.log"
-    argv = [launch.engine, "--host", "127.0.0.1", "--port", str(port),
-            "--use_gpu" if launch.use_gpu else "--no-use_gpu", "--output_log_utf8"]
+    if name == "chibi-tts":
+        log_path = data_dir / "chibi_tts.log"
+        argv = [chibi_python(args.config), "-m", "idle_talk.chibi_server", "--config", str(args.config),
+                "--port", str(port)]
+    else:
+        launch = load_aivis_launch(args.config)
+        if not launch.engine:
+            print(f"aivisspeech: not running on port {port} (start it manually, or set [aivis].engine)")
+            return
+        log_path = data_dir / "aivisspeech.log"
+        argv = [launch.engine, "--host", "127.0.0.1", "--port", str(port),
+                "--use_gpu" if launch.use_gpu else "--no-use_gpu", "--output_log_utf8"]
     try:
         proc = spawn_exe(argv, log_path)
     except OSError as e:
-        print(f"aivisspeech: failed to start ({e})")
+        print(f"{name}: failed to start ({e})")
         return
     (data_dir / AIVIS_PID_FILE).write_text(str(proc.pid))
     if wait_until(lambda: tts_ready(url) or proc.poll() is not None, AIVIS_READY_TIMEOUT_S) and proc.poll() is None:
-        print(f"aivisspeech: started (pid {proc.pid})")
+        print(f"{name}: started (pid {proc.pid})")
     elif proc.poll() is not None:
         (data_dir / AIVIS_PID_FILE).unlink(missing_ok=True)
-        print(f"aivisspeech: failed to start (exit {proc.returncode}). see {log_path}")
+        print(f"{name}: failed to start (exit {proc.returncode}). see {log_path}")
     else:
-        print(f"aivisspeech: not ready within {AIVIS_READY_TIMEOUT_S:.0f}s (pid {proc.pid}). see {log_path}")
+        print(f"{name}: not ready within {AIVIS_READY_TIMEOUT_S:.0f}s (pid {proc.pid}). see {log_path}")
 
 
 def cmd_start(args: argparse.Namespace, data_dir: Path) -> int:
@@ -193,7 +215,7 @@ def cmd_stop(args: argparse.Namespace, data_dir: Path) -> int:
     if aivis_pid is not None:
         kill_tree(aivis_pid)
         wait_until(lambda: not pid_alive(aivis_pid), STOP_TIMEOUT_S)
-        print(f"aivisspeech: stopped (pid {aivis_pid})")
+        print(f"{tts_name(args.config)}: stopped (pid {aivis_pid})")
     (data_dir / AIVIS_PID_FILE).unlink(missing_ok=True)
     return 0
 
@@ -283,7 +305,7 @@ def cmd_status(args: argparse.Namespace, data_dir: Path) -> int:
     mode = f" + fallback {asr.fallback}" if asr.fallback else ""
     print(f"asr_worker: {f'running (pid {asr_pid})' if asr_pid else 'stopped'} ({asr.engine}{mode})")
     aivis = tts_ready(f"http://127.0.0.1:{load_ports(args.config).tts}")
-    print(f"aivisspeech: {'running' if aivis else 'stopped'}")
+    print(f"{tts_name(args.config)}: {'running' if aivis else 'stopped'}")
     if pid:
         print(f"open http://127.0.0.1:{load_ports(args.config).web}/")
     return 0 if pid else 3

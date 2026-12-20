@@ -231,6 +231,14 @@ flowchart LR
 
 ### 声 (`[tts]`)
 
+エンジン (`[chibi]`):
+
+- `[chibi].on` なら、ctl は AivisSpeech の代わりに `idle_talk.chibi_server` (chibi-tts、CPU) を `[ports].tts` で起動する。PID は同じ `aivisspeech.pid`、ログは `chibi_tts.log`。
+- chibi_server は AivisSpeech と同じ `/version`・`/speakers`・`/audio_query`・`/synthesis` を返すので、`TtsClient` と `[voice_fx]` は変えない。
+- 話者 ID は yamato = 0、mio = 1。それ以外の ID (AivisSpeech の ID のままの設定) は `[chibi].voice` で読む。
+- `pause` (`pauseLengthScale`)・`tempo_dynamics` は効かない。合成は 1 本ずつ (ロック)。torch は `[chibi].python` の Python で動く。
+- 比較は `docs/research/2026-12-20-chibi-tts.md`。
+
 話者:
 
 - `[tts].speaker` が話者 ID を決める。

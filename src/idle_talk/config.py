@@ -263,6 +263,31 @@ def load_aivis_launch(path: str | Path = SETTINGS_FILE) -> AivisLaunch:
     return AivisLaunch(**raw)
 
 
+class Chibi(NamedTuple):
+    """[chibi]: on なら ctl start が AivisSpeech の代わりに chibi-tts のサーバ (chibi_server) を [ports].tts で起動する。"""
+    on: bool = False
+    python: str = ""     # chibi_server を動かす Python (torch が要る)。空なら idle-talk と同じ Python
+    src: str = ".cache/chibi"  # chibi-tts / chibi-yomi のソース (<src>/chibi-tts/src など)
+    model_dir: str = "data/models/chibi-tts"
+    yomi_dir: str = "data/models/chibi-yomi"  # words.tsv もここ
+    voice: str = "mio"   # 一覧に無い話者 ID のときの声 (yamato / mio)
+    threads: int = 2     # torch の CPU スレッド数 (1〜32)
+
+
+def load_chibi(path: str | Path = SETTINGS_FILE) -> Chibi:
+    """[chibi] を読む。無ければ既定 (オフ)。型違い・範囲外・未知キーは ValueError。"""
+    raw = _read_section(path, "chibi", Chibi._fields)
+    for k, v in raw.items():
+        want = bool if k == "on" else int if k == "threads" else str
+        if type(v) is not want:
+            raise ValueError(f"[chibi].{k} must be a {want.__name__}: {v!r}")
+    if "voice" in raw and raw["voice"] not in ("yamato", "mio"):
+        raise ValueError(f"[chibi].voice must be yamato or mio: {raw['voice']!r}")
+    if "threads" in raw and not 1 <= raw["threads"] <= 32:
+        raise ValueError(f"[chibi].threads must be in [1, 32]: {raw['threads']!r}")
+    return Chibi(**raw)
+
+
 class Topics(NamedTuple):
     """[topics]: 話題カードを作る RSS / Atom フィード。feeds が空ならネットワークに出ない。"""
     feeds: tuple[str, ...] = ()
