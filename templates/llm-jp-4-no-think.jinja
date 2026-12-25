@@ -1,0 +1,17 @@
+{#- LLM-jp-4 系 (Harmony 形式) を思考なしで使うテンプレート。[llm].chat_template で指定する。
+    公式のテンプレートは思考を切れないので、生成の頭に短い思考を済ませた形で書いておき、返答の本文 (final) から書かせる。
+    思考を置かずに final から始めると、本文の中で英語の下書きを始める (2026-12-25、Q4_K_M で 16 件中 15 件)。
+    system / user / assistant の描き方は公式 (llm-jp/llm-jp-4.2-8b-thinking の chat_template.jinja) と同じ。ツールは扱わない。 -#}
+{{- "<|start|>system<|message|>You are LLM-jp-4, a large language model trained by LLM-jp.\nKnowledge cutoff: 2025-12\nCurrent date: " + strftime_now("%Y-%m-%d") + "\n\nReasoning: low\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>" }}
+{%- for message in messages %}
+    {%- if message.role == "system" or message.role == "developer" %}
+        {{- "<|start|>developer<|message|># Instructions\n\n" + message.content + "\n\n<|end|>" }}
+    {%- elif message.role == "user" %}
+        {{- "<|start|>user<|message|>" + message.content + "<|end|>" }}
+    {%- elif message.role == "assistant" %}
+        {{- "<|start|>assistant<|channel|>final<|message|>" + message.content + "<|end|>" }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- "<|start|>assistant<|channel|>analysis<|message|>人物設定の口調で、話し言葉の返答だけを短く言う。<|end|><|start|>assistant<|channel|>final<|message|>" }}
+{%- endif %}

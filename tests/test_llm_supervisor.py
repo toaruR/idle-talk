@@ -163,6 +163,12 @@ def test_build_llama_argv_lora():
     assert "--lora" not in build_llama_argv(LlmLaunch(model="m.gguf"), 8091)
 
 
+def test_build_llama_argv_chat_template():
+    argv = build_llama_argv(LlmLaunch(model="m.gguf", chat_template="t.jinja"), 8091)
+    assert argv[argv.index("--chat-template-file") + 1] == "t.jinja" and "--jinja" in argv
+    assert "--chat-template-file" not in build_llama_argv(LlmLaunch(model="m.gguf"), 8091)
+
+
 def test_has_vision_reads_props(monkeypatch):
     import io
     import json as json_mod
