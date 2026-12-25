@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 import time
@@ -32,7 +33,8 @@ UTTERANCES = (
     "君の名前、なんだっけ？",
     "さっき私、お昼どうしたって言ったっけ？",
 )
-MARKS = ("<|", "<think>", "analysis")  # 思考やテンプレートの記号の漏れ
+# 思考の漏れ: テンプレートの記号、続けて 4 語以上の英文、役割名、指示の書き写し
+LEAK = re.compile(r"<\||<think>|(?:[A-Za-z']+[ ,.:]+){3}[A-Za-z']+|(?:User|Assistant)\s*:|```|回答例|指示\*\*")
 
 
 def ask(llm: LlmClient, messages: list[dict]) -> dict:
@@ -50,7 +52,7 @@ def ask(llm: LlmClient, messages: list[dict]) -> dict:
     except LlmTimeout as e:
         error = str(e)
     return {"first_s": first, "clause_s": clause or first, "total_s": time.perf_counter() - t0, "text": text,
-            "error": error, "leak": any(m in text for m in MARKS)}
+            "error": error, "leak": bool(LEAK.search(text))}
 
 
 def main() -> None:
