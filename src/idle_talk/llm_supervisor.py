@@ -38,9 +38,10 @@ def build_llama_argv(launch: LlmLaunch, port: int) -> list[str]:
     swa = ["--swa-full"] if launch.swa_full else []
     if launch.cache_ram >= 0:  # 既定 8192MiB だと --swa-full の KV (1 件 200〜340MiB) で上限まで溜まり RAM 19GB になった
         swa += ["--cache-ram", str(launch.cache_ram)]
+    template = ["--chat-template-file", launch.chat_template] if launch.chat_template else []
     return [launch.server, "-m", launch.model, "--host", "127.0.0.1", "--port", str(port),
             "-ngl", str(launch.ngl), "-c", str(launch.ctx), *gpu, *vision, *lora, *swa,
-            "--jinja", "--chat-template-kwargs", NO_THINK_KWARGS]
+            *template, "--jinja", "--chat-template-kwargs", NO_THINK_KWARGS]
 
 
 def llama_env() -> dict[str, str]:

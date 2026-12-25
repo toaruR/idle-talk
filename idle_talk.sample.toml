@@ -108,6 +108,9 @@ lora = "D:/models/lora-yamagata-murayama-v3.gguf"  # 村山弁 LoRA 第3版。pe
 swa_full = true    # true で --swa-full。Gemma 4 は無いと前の要求の KV を使い回すたびに約 0.7 秒かかる (VRAM 約 +0.1GB)
 prefill = true     # true で話し始めに system + 履歴を KV キャッシュへ先に入れる (最初のトークンが約 0.17 秒速い。swa_full と併用)
 cache_ram = 6144   # プロンプトキャッシュ (空いた slot の KV を RAM に退避) の上限 MiB。-1 で llama-server の既定 8192、0 で使わない。1 件 200〜340MiB
+# LLM-jp-4.2 8B を試すなら、model を次の 2 行に替え、mmproj と lora を "" にする (どちらも Gemma 専用)
+# model = "D:/models/llm-jp-4.2-8b-thinking-Q4_K_M.gguf"
+# chat_template = "templates/llm-jp-4-no-think.jinja"  # 思考を切るテンプレート (無いと思考で生成の上限を使い切りうる)
 # image_max_tokens = 0  # 画像 1 枚のトークン上限 (0 = llama-server の既定)。画面は 640x360 で送るので約 106 トークン
 
 [aivis]
