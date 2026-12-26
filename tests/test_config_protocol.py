@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from idle_talk import errors, protocol
-from idle_talk.config import Config
+from idle_talk.config import Config, LlmLaunch, load_llm_launch
+from idle_talk.llm_supervisor import build_llama_argv
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -365,3 +366,21 @@ def test_load_aivis_launch_rejects_invalid(tmp_path, body):
     f.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError):
         load_aivis_launch(f)
+
+
+@pytest.mark.parametrize("kind", ["f16", "q8_0"])
+def test_llm_cache_type_sets_both_k_and_v(tmp_path, kind):
+    f = tmp_path / "s.toml"
+    f.write_text(f'[llm]\nmodel = "m.gguf"\ncache_type = "{kind}"\n', encoding="utf-8")
+    argv = build_llama_argv(load_llm_launch(f), 8091)
+    assert argv[argv.index("-ctk") + 1] == kind and argv[argv.index("-ctv") + 1] == kind
+
+
+def test_llm_cache_type_default_and_invalid(tmp_path):
+    argv = build_llama_argv(LlmLaunch(model="m.gguf"), 8091)
+    assert "-ctk" not in argv and "-ctv" not in argv  # 既定は llama-server に任せる (f16)
+    f = tmp_path / "s.toml"
+    for bad in ('"q8"', "8"):
+        f.write_text(f"[llm]\ncache_type = {bad}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="cache_type"):
+            load_llm_launch(f)

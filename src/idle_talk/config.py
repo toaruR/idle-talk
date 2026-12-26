@@ -235,17 +235,24 @@ class LlmLaunch(NamedTuple):
     prefill: bool = False  # 利用者が話し始めたら system + 履歴を先に LLM の KV キャッシュへ入れておく
     # 空いた slot の KV を RAM に退避するプロンプトキャッシュの上限 (MiB、--cache-ram)。-1 なら渡さない (llama-server の既定 8192)、0 で使わない
     cache_ram: int = -1
+    # KV キャッシュの型 (K・V とも、-ctk / -ctv)。空なら渡さない (llama-server の既定 f16)。q8_0 で KV の VRAM が約半分
+    cache_type: str = ""
+
+
+LLM_CACHE_TYPES = ("", "f16", "q8_0")
 
 
 def load_llm_launch(path: str | Path = SETTINGS_FILE) -> LlmLaunch:
     """[llm] を読む。無ければ既定値 (監督なし)。型違い・未知キーは ValueError。"""
     raw = _read_section(path, "llm", LlmLaunch._fields)
     for k, v in raw.items():
-        want = str if k in ("server", "model", "mmproj", "lora") else bool if k in ("swa_full", "prefill") else int
+        want = str if k in ("server", "model", "mmproj", "lora", "cache_type") else bool if k in ("swa_full", "prefill") else int
         low = -1 if k in ("main_gpu", "cache_ram") else 0
         if type(v) is not want or (want is int and v < low):
             kind = {str: "string", bool: "boolean"}.get(want, "non-negative int")
             raise ValueError(f"[llm].{k} must be a {kind}: {v!r}")
+    if raw.get("cache_type", "") not in LLM_CACHE_TYPES:
+        raise ValueError(f'[llm].cache_type must be "", "f16" or "q8_0": {raw["cache_type"]!r}')
     return LlmLaunch(**raw)
 
 
