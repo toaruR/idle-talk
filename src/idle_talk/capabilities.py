@@ -47,7 +47,7 @@ def appliance_words(signals: tuple[str, ...]) -> str:
 
 def capability_note(c: Capabilities) -> str:
     """通常応答の system に足す機能の一覧。"""
-    can = ["- 声で雑談し、話した内容 (名前・好み・予定) を覚える"]
+    can = ["- 声で雑談し、話した内容 (名前・好み・予定) を覚える", "- 日本の今の時刻と日付を答える"]
     off: list[str] = []
     if c.voice_id:
         can.append("- 声で相手を見分け、名前で呼ぶ")

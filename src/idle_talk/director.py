@@ -255,7 +255,7 @@ class IdleTalkDirector:
         self._bc_silence_ms = 0
         self._bc_speaking = False
         self.pipeline = ResponsePipeline(llm_stream, self._synth_or_clip, cancel_tts, self._on_chunk,
-                                         self._emit, self.epoch)
+                                         self._emit, self.epoch, now_ms=self.now_ms)
         # ASR は単一ワーカーで順に実行し、WS の受信処理 (イベントループ) を止めない
         self._asr_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
         self.ingress = Ingress(self.fsm, vad, asr, on_transcript=self._on_transcript,
