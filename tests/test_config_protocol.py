@@ -384,3 +384,16 @@ def test_llm_cache_type_default_and_invalid(tmp_path):
         f.write_text(f"[llm]\ncache_type = {bad}\n", encoding="utf-8")
         with pytest.raises(ValueError, match="cache_type"):
             load_llm_launch(f)
+
+
+def test_llm_temperature_default_valid_and_invalid(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text('[llm]\nmodel = "m.gguf"\n', encoding="utf-8")
+    assert load_llm_launch(f).temperature is None
+    for ok in ("0.4", "0", "2"):
+        f.write_text(f"[llm]\ntemperature = {ok}\n", encoding="utf-8")
+        assert load_llm_launch(f).temperature == float(ok)
+    for bad in ("-0.1", "2.1", "true", '"0.4"', "nan"):
+        f.write_text(f"[llm]\ntemperature = {bad}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="temperature"):
+            load_llm_launch(f)

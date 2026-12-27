@@ -237,6 +237,8 @@ class LlmLaunch(NamedTuple):
     cache_ram: int = -1
     # KV キャッシュの型 (K・V とも、-ctk / -ctv)。空なら渡さない (llama-server の既定 f16)。q8_0 で KV の VRAM が約半分
     cache_type: str = ""
+    # 生成のランダムさ (0〜2)。None なら要求に含めない (モデルの既定。Gemma 4 は 1.0)。1.0 だと方言 LoRA の文が崩れやすい
+    temperature: float | None = None
 
 
 LLM_CACHE_TYPES = ("", "f16", "q8_0")
@@ -245,7 +247,14 @@ LLM_CACHE_TYPES = ("", "f16", "q8_0")
 def load_llm_launch(path: str | Path = SETTINGS_FILE) -> LlmLaunch:
     """[llm] を読む。無ければ既定値 (監督なし)。型違い・未知キーは ValueError。"""
     raw = _read_section(path, "llm", LlmLaunch._fields)
+    temp = raw.get("temperature")
+    if temp is not None:
+        if type(temp) not in (int, float) or not 0 <= temp <= 2:
+            raise ValueError(f"[llm].temperature must be a number in [0, 2]: {temp!r}")
+        raw["temperature"] = float(temp)
     for k, v in raw.items():
+        if k == "temperature":
+            continue
         want = str if k in ("server", "model", "mmproj", "lora", "cache_type") else bool if k in ("swa_full", "prefill") else int
         low = -1 if k in ("main_gpu", "cache_ram") else 0
         if type(v) is not want or (want is int and v < low):
