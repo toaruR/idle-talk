@@ -235,3 +235,15 @@ def test_stream_chat_sends_lora_scale():
     llm.lora_scale = lambda m: 1.0
     list(llm.stream_chat([{"role": "user", "content": "x"}]))
     assert "lora" not in got[0][1] and got[1][1]["lora"] == [{"id": 0, "scale": 1.0}]
+
+
+def test_llm_temperature_sent_only_when_set():
+    msgs = [{"role": "user", "content": "x"}]
+    assert "temperature" not in build_llm_request(msgs)
+    with pytest.raises(ValueError):
+        build_llm_request(msgs, None, 2.1)
+    got, clock = [], FakeClock()
+    llm = LlmClient(clock=clock, stream=mock_llm_stream(clock, ["a"], captured=got))
+    llm.temperature = 0.4
+    list(llm.stream_chat(msgs))
+    assert got[0][1]["temperature"] == 0.4
