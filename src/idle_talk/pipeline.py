@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from collections.abc import Callable, Iterable
@@ -14,6 +15,7 @@ from .clause import ClauseSplitter, is_synthesizable
 from .clients import ClientError
 from .epoch import Epoch
 from .errors import ERR_LLM_TIMEOUT, ERR_TTS_FAILED
+from .now_note import with_now_note
 from .persona import FALLBACK_END, FALLBACK_START
 from .talk_length import with_chat_note
 from .web_search import (ANSWER_TURNS, LINK_NOTICE, SEARCH_INCOMPLETE_NOTICE, SEARCH_MAX_ROUNDS, SEARCH_NOTICE,
@@ -42,12 +44,14 @@ class ResponsePipeline:
     def __init__(self, llm_stream: Callable[[list[dict]], Iterable[str]],
                  synthesize: Callable[[str], bytes], cancel_tts: Callable[[], None],
                  on_audio: Callable[[int, int, int, str, bytes], None],
-                 emit: Callable[[dict], None], epoch: Epoch | None = None) -> None:
+                 emit: Callable[[dict], None], epoch: Epoch | None = None,
+                 now_ms: Callable[[], int] = lambda: int(time.time() * 1000)) -> None:
         self._llm = llm_stream
         self._tts = synthesize
         self._cancel_tts = cancel_tts
         self._on_audio = on_audio
         self._emit = emit
+        self._now_ms = now_ms
         self.epoch = epoch or Epoch()
         self._tts_lock = asyncio.Lock()
         self._utt = 0
@@ -136,7 +140,8 @@ class ResponsePipeline:
         links = list(self.links) if search is not None else []
         first = self._with_rules(messages, search is not None, links)
         if length_hint:
-            first = with_chat_note(first)
+            # 目安は元の発話の字数で選び、時刻はその後ろに足す
+            first = with_now_note(with_chat_note(first), self._now_ms())
         toks = iter(self._llm(first))
         if search is None:
             for tok in toks:
@@ -162,7 +167,7 @@ class ResponsePipeline:
 
     def first_messages(self, messages: list[dict], search: bool, control: bool) -> list[dict]:
         """通常応答で最初に LLM へ渡す形 (system の注意・指示まで)。先読み (clients.LlmClient.prefill) が使う。
-        長さの目安は最後の利用者発話に付くので含まない。"""
+        長さの目安と現在時刻は最後の利用者発話に付くので含まない。"""
         if control:
             messages = with_control_note(messages)
         return self._with_rules(messages, search, list(self.links) if search else [])
@@ -275,7 +280,7 @@ class ResponsePipeline:
     def _research_answer(self, messages: list[dict], searches: list[tuple[str, list[dict]]], ep: int):
         """追加検索のマーカーは読み上げず呼出元へ返す。通常の回答は逐次読み上げる。"""
         sp = ClauseSplitter()
-        toks = iter(self._llm(research_messages(messages, searches, SEARCH_MAX_ROUNDS - len(searches))))
+        toks = iter(self._llm(research_messages(with_now_note(messages, self._now_ms()), searches, SEARCH_MAX_ROUNDS - len(searches))))
         try:
             for tok in toks:
                 if not self.epoch.is_current(ep):
@@ -301,7 +306,7 @@ class ResponsePipeline:
         """search を渡すと、LLM が「検索: 語」と答えたときに Web 検索してから答える。tail は返答の後に必ず読む定型文。
         page を渡すと、利用者が「このページどう思う？」等と頼んだときに見ているページを読んで答える。
         shot は本文が読めないときに代わりに見る前面のウィンドウの画面。
-        length_hint なら最初の通常応答の LLM 入力に返答の長さの目安を足す。"""
+        length_hint なら最初の通常応答の LLM 入力に返答の長さの目安と、時刻を聞かれたときの日本の現在時刻を足す。"""
         loop = asyncio.get_running_loop()
         emit = lambda m: loop.call_soon_threadsafe(self._emit, m)  # noqa: E731  節の生成は別スレッドで回る
         # イテレータの初回実行より前に cancel されても、開始時の世代で判定する。
