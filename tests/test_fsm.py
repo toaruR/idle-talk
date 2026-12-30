@@ -28,8 +28,7 @@ ROWS = [
     ("r07_preparing_vad_start", S.PREPARING, {"epoch": 3}, E(Ev.VAD_START), S.USER_SPEAKING, 1, {"cancel_generation", "cancel"}),
     ("r08_playing_vad_start", S.AI_PLAYING, {}, E(Ev.VAD_START), S.INTERRUPT_CHECK, 0, {"duck"}),
     ("r09_playing_done", S.AI_PLAYING, {"epoch": 2}, E(Ev.PLAYBACK_DONE, epoch=2), S.IDLE, 0, {"commit_history"}),
-    ("r10_check_backchannel", S.INTERRUPT_CHECK, {}, E(Ev.JUDGED, verdict="backchannel", elapsed_ms=400), S.AI_PLAYING, 0, {"resume"}),
-    ("r11_check_interrupt", S.INTERRUPT_CHECK, {}, E(Ev.JUDGED, verdict="interrupt", elapsed_ms=100), S.USER_SPEAKING, 1, {"cancel", "discard_old", "stop_tts"}),
+    ("r11_check_interrupt", S.INTERRUPT_CHECK, {}, E(Ev.JUDGED, verdict="interrupt"), S.USER_SPEAKING, 1, {"cancel", "discard_old", "stop_tts"}),
     ("r12_any_to_rest", S.USER_SPEAKING, {}, E(Ev.MUTE), S.REST, 0, {"stop_background"}),
     ("r13_rest_wake", S.REST, {}, E(Ev.WAKE, power_save_released=True), S.IDLE, 0, {"warmup"}),
     ("r14_discarded", S.INTERRUPT_CHECK, {}, E(Ev.DISCARDED), S.AI_PLAYING, 0, {"resume"}),
@@ -49,8 +48,8 @@ def _doc_row_count():
 
 def test_table_rows_count_matches_design():
     ids = [r[0] for r in ROWS]
-    assert len(ids) == 15 == len(set(ids))
-    assert _doc_row_count() == 15
+    assert len(ids) == 14 == len(set(ids))
+    assert _doc_row_count() == 14
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r[0] for r in ROWS])
@@ -114,14 +113,6 @@ def test_boundary_min_seg():
     assert n.state is S.IDLE and "record_noise" in {x.name for x in a}
     n, _ = transition(c, E(Ev.VAD_END, seg_ms=CFG.MIN_SEG), CFG)
     assert n.state is S.EOT_CHECK
-
-
-def test_boundary_t_confirm():
-    c = Ctx(state=S.INTERRUPT_CHECK)
-    n, _ = transition(c, E(Ev.JUDGED, verdict="backchannel", elapsed_ms=CFG.T_confirm), CFG)
-    assert n.state is S.AI_PLAYING
-    n, _ = transition(c, E(Ev.JUDGED, verdict="backchannel", elapsed_ms=CFG.T_confirm + 1), CFG)
-    assert n.state is S.USER_SPEAKING and n.epoch == 1
 
 
 def test_discarded_segment_returns_without_cancel():

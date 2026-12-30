@@ -39,7 +39,7 @@ from .fsm import Action, Ctx, Ev, Event, State, transition
 from .fsm import Director as FsmDirector
 from .history import PlaybackHistory, history_window, talk_log
 from .ingress import Ingress
-from .interrupt import is_stop_word, judge
+from .interrupt import is_backchannel, is_question, is_stop_word
 from .memory import MIN_UTTERANCE_CHARS, extract_messages, memory_prompt, memory_snapshot, remember_extracted
 from .metrics import MetricsRecorder
 from .monitor import MicCapture, Monitor
@@ -96,6 +96,8 @@ DRAMA_SELF_KIND = "drama_self_suppressed"  # 共有した音に入った AI の�
 DRAMA_CONTEXT_PROMPT = "\n利用者と一緒にドラマを見ています。直近の台詞 (音声認識なので誤りを含みます):\n{lines}\n"
 # 「なし」の代わりに「聞こえなくて分からない」と言うことがある (実機 2026-10-14)。言っても楽しくないので黙る
 DRAMA_UNHEARD = re.compile(r"聞こえ(な|ず)|聞き取れ|分から(な|ず)|わから(な|ず)")
+USER_BC_KIND = "user_backchannel"  # AI の話の途中の相槌を聞き流して話し続けた 1 回 = 1 行
+QUESTION_REPLY_S = 1.5  # AI の問いかけを言い終えてからこの秒数以内に話し始めた「はい」「そうですね」は返事とみなす
 SHORT_KIND = "short_discarded"  # 文脈の無い短い認識結果 (物音の聞き違い) を捨てた 1 回 = 1 行
 TRANSCRIBE_SPLIT_MS = 8000  # 文字起こしモードで区間を切って確定する長さ (直近 2 秒の一番静かな所で切る)
 PREFILL_WAIT_S = 0.5  # 終話時に先読みがまだ終わっていなければ待つ上限 (待たずに投げると別の slot で頭から処理される)
@@ -232,7 +234,8 @@ class IdleTalkDirector:
         self.epoch = Epoch()
         self.now_ms = now_ms
         self.clock = clock
-        self._ic_start_ms = 0  # INTERRUPT_CHECK 突入時刻 (clock 基準 ms)
+        self._speech_at = 0.0  # 現在の利用者発話の開始時刻 (clock 基準)
+        self._asked_at: float | None = None  # AI が問いかけの節を最後に言い終えた時刻 (clock 基準)
         self.path_calls: list[tuple[str, str]] = []  # (route, 関数名): 不変条件 3 の記録
         self.core = WsCore(self.cfg, self.epoch, clock, on_audio=self._on_up_audio,
                            on_playback=self._on_playback, on_ui=self._on_ui, on_hello=self._on_hello,
@@ -538,23 +541,22 @@ class IdleTalkDirector:
         self._emit({"t": "state", "state": ctx.state.value, "muted": ctx.muted})
         if self.topic_worker is not None:
             self.topic_worker.on_state(ctx.state.value)
-        if ctx.state is State.INTERRUPT_CHECK:
-            # 認識結果が出るまで duck のまま待つ。語が無ければ再生を続け (行14 / 15)、語があれば判定する (行10 / 11)
-            self._ic_start_ms = int(self.clock() * 1000)
 
     def request_rest(self) -> None:
         """LLM_RETRY 超過など復旧不能な障害で休止へ移る (設計書 12.4「超過で休止 + warn」)。"""
         self.fsm.enqueue(Event(Ev.FAILURES))
         self._pump()
 
-    def _judge_interrupt(self, text: str) -> str:
-        """INTERRUPT_CHECK 中の ASR 結果を判定して JUDGED を送る (設計書 5.1)。"""
-        t_ms = int(self.clock() * 1000)
-        verdict = judge(text, self._ic_start_ms, t_ms, self.cfg)
-        self.fsm.enqueue(Event(Ev.JUDGED, verdict=verdict, elapsed_ms=t_ms - self._ic_start_ms))
-        if verdict != "backchannel":  # 発話は既に終了済み: USER_SPEAKING から終話確認へ進める
-            self.fsm.enqueue(Event(Ev.VAD_END, seg_ms=self.cfg.MIN_SEG))
-        return verdict
+    def _confirm_interrupt(self, text: str) -> None:
+        """INTERRUPT_CHECK 中に相槌・雑音・自声ではない語が出た: 止めてその発話に応答する (設計書 5.1)。"""
+        self.fsm.enqueue(Event(Ev.JUDGED, verdict="interrupt" if is_stop_word(text, self.cfg) else "unknown"))
+        self.fsm.enqueue(Event(Ev.VAD_END, seg_ms=self.cfg.MIN_SEG))  # 発話は既に終了済み: 終話確認へ進める
+
+    def _heard_out(self, in_ai: bool, text: str) -> bool:
+        """AI の話の途中の相槌か。もう話し終えた・問いかけた直後なら、相槌の語でも返事として扱う。"""
+        if not in_ai or self._cur is None or self._played_out(self._cur) or not is_backchannel(text):
+            return False
+        return self._asked_at is None or self._asked_at < self._speech_at - QUESTION_REPLY_S
 
     def _pump(self) -> None:
         self.fsm.pump()
@@ -658,6 +660,7 @@ class IdleTalkDirector:
             if not was_speaking and self.ingress._buf is not None:
                 spont_playing = self.spontaneous.pending and self._cur is not None
                 self._speech_in_ai = before in (State.AI_PLAYING, State.INTERRUPT_CHECK) or spont_playing
+                self._speech_at = self.clock()
                 self._speech_bled = False
             if self.ingress._buf is not None and self.ingress.vad.bleed:
                 self._speech_bled = True
@@ -725,7 +728,7 @@ class IdleTalkDirector:
         return self._ai_heard_at is None or self.clock() - self._ai_heard_at > self.short_reply_s
 
     def _on_transcript(self, uid: int, text: str) -> bool:
-        """認識結果を受ける。語が無い・自声なら False (Ingress が捨てて DISCARDED を送る)。"""
+        """認識結果を受ける。語が無い・自声・相槌なら False (Ingress が捨てて DISCARDED を送る)。"""
         in_ai, self._speech_in_ai = self._speech_in_ai, False
         if not _alnum(text):
             log.info("transcript without words discarded: utterance %d %r", uid, text)
@@ -753,6 +756,15 @@ class IdleTalkDirector:
             self.store.add_event(self.now_ms(), self.epoch.current, SHORT_KIND,
                                  json.dumps({"utterance_id": uid, "text": text}, ensure_ascii=False))
             return False
+        if self._heard_out(in_ai, text):  # 止めずに話し続ける。履歴・記憶には積まない
+            log.info("user backchannel: utterance %d %r", uid, text)
+            talk_log.info("USER(相槌): %s", text)
+            self.store.add_event(self.now_ms(), self.epoch.current, USER_BC_KIND,
+                                 json.dumps({"utterance_id": uid, "text": text}, ensure_ascii=False))
+            self._show_heard(uid, text)
+            self._m_abandon()
+            self.spontaneous.on_user_speech()  # 聞いている: 無反応による待ち時間の延長を戻す
+            return False  # Ingress が DISCARDED を送り、duck を戻す (続きの発話があればその結果で決める)
         if self._wants_handoff(text):
             self._start_handoff(uid, text)
             return False  # 応答しない (休止に入ってから DISCARDED が届くので待機には戻らない)
@@ -765,11 +777,10 @@ class IdleTalkDirector:
         self._show_heard(uid, text)
         self._m_mark("asr_done")
         self._release_spont_hold(speech=True)
-        if self.fsm.ctx.state is State.INTERRUPT_CHECK and self._judge_interrupt(text) == "backchannel":
-            self._m_abandon()
-            return True  # 相槌は履歴に積まない
-        if self.fsm.ctx.state is State.USER_SPEAKING and self.ingress._buf is None:
-            # T_confirm 超過で割り込み扱いになった後に届いた認識結果: 発話は終わっているので終話確認へ進める
+        if self.fsm.ctx.state is State.INTERRUPT_CHECK:
+            self._confirm_interrupt(text)
+        elif self.fsm.ctx.state is State.USER_SPEAKING and self.ingress._buf is None:
+            # 割り込み扱いになった後に届いた認識結果: 発話は終わっているので終話確認へ進める
             self.fsm.enqueue(Event(Ev.VAD_END, seg_ms=self.cfg.MIN_SEG))
         if self.pc_on:  # ブラウザ補正なしモード: マイクで聞いた相手は PC の音声 AI。名前の質問と記憶の抽出はしない
             talk_log.info("PC: %s", text)
@@ -1199,6 +1210,8 @@ class IdleTalkDirector:
         if c and msg["epoch"] == c["epoch"] and msg["utterance_id"] == c["utt"] and msg["state"] != "started":
             # dropped も終了扱い: 待ち続けると再生完了が来ず、応答・自発発話が終わらない
             c["finished"].add(msg["chunk_id"])
+            if msg["chunk_id"] in c["asks"]:
+                self._asked_at = self.clock()
             self._check_done()
 
     # ---- 出力 (pipeline.on_audio) ----
@@ -1212,8 +1225,10 @@ class IdleTalkDirector:
             self._send_down(ep, utt, chunk, wav_to_pcm(wav))
             return
         if self._cur is None or self._cur["utt"] != utt:
-            self._cur = {"epoch": ep, "utt": utt, "chunks": set(), "finished": set()}
+            self._cur = {"epoch": ep, "utt": utt, "chunks": set(), "finished": set(), "asks": set()}
         self._cur["chunks"].add(chunk)
+        if is_question(text):
+            self._cur["asks"].add(chunk)
         if chunk == 0:
             self._ai_prev = self._ai_text
         self._ai_text = text if chunk == 0 else self._ai_text + text

@@ -217,10 +217,11 @@ def test_cancel_prep(tmp_path):
     asyncio.run(run())
 
 
-def test_noise_during_spontaneous_playback_resumes(tmp_path):
-    """自発発話の再生中に拾った音が語にならなければ (雑音)、取消さず duck を戻して最後まで再生する。"""
+@pytest.mark.parametrize("heard", ["…", "そうなんだ"])
+def test_noise_during_spontaneous_playback_resumes(tmp_path, heard):
+    """自発発話の再生中に拾った音が語にならない (雑音)・相槌なら、取消さず duck を戻して最後まで再生する。"""
     async def run():
-        d, b, _store = make(tmp_path, texts=["…"], auto_playback=False)
+        d, b, _store = make(tmp_path, texts=[heard], auto_playback=False)
         d.core.on_text(b, json.dumps({"t": "ui", "on": True}))
         d.clock_.advance(1200)
         assert d.spontaneous_tick() == "spontaneous"
