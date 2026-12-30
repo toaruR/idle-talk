@@ -1,0 +1,134 @@
+"""ペルソナの設定 (年齢など) を返答で持ち出す頻度を、system プロンプトの書き方ごとに比べる (2026-12-30)。
+
+動作中の llama-server に、本番と同じ system (人物設定 + 機能の一覧)・履歴の窓・LoRA・temperature で投げる。
+会話は data/idle_talk.db の turns から取る (読み取り専用で開く)。履歴の中の設定への言及が返答に伝染するので、
+言及した AI の発話を履歴から抜いた場合 (clean) とそのままの場合 (real) を分けて数える。
+年齢を聞かれたら答えられるか (ask) も確かめる。
+
+  python tools/persona_fact_bench.py --persona uzu --turns 40
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from idle_talk.capabilities import Capabilities, capability_note
+from idle_talk.config import Config
+from idle_talk.director import RADIO_PROMPT, SPONT_TOPICS
+from idle_talk.persona import PersonaBook
+from idle_talk.talk_length import with_chat_note
+
+AGE = re.compile(r"(?:200|２００|二百|2百|２百)\s*(?:歳|才|年|さい)|(?:何|数)百(?:歳|年)")  # 「200円」等は数えない
+ORIGIN = re.compile(r"宇宙|地球|(?:おれ|うち|わたし|私|俺)の星|故郷の星|異星")  # 年齢以外の設定も出すぎていないか
+ASKS = ("何歳なの？", "そういえば年はいくつだっけ？", "生まれてからどのくらい経つの？")
+NOTE = ("人物設定は、性格や考え方の前提です。年齢・出身・職業などの設定は、聞かれたときか、話の流れでどうしても必要なときだけ触れ、"
+        "それ以外では自分から口にしないでください。")
+AGE_SENTENCE = re.compile(r"年齢は[^。\n]*。")
+
+
+def systems(book: PersonaBook) -> dict[str, str]:
+    """書き方の名前 -> system の人物設定の部分。"""
+    base = book.system_prompt()
+    prompt = book.current.prompt
+    m = AGE_SENTENCE.search(prompt)
+    out = {"base": base,
+           "after": base.replace(prompt, prompt + "\n" + NOTE),  # 人物設定の直後 (コードで足す場合)
+           "end": base + "\n" + NOTE}  # 共通の話し方の末尾 (style_rules に書く場合)
+    if m:
+        s = m.group(0)
+        out["reword"] = base.replace(s, s[:-1] + " (聞かれたときだけ答える)。")  # personas.toml の文言だけで直す場合
+        out["none"] = base.replace(s, "")  # 年齢を書かない場合 (下限の目安)
+    return out
+
+
+def dialogs(db: Path, n_turns: int, count: int) -> list[tuple[list[dict], str]]:
+    """直近の会話から (履歴の窓, 今回の利用者発話) を count 個。年齢の話をしている発話は除く。"""
+    c = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+    rows = [{"role": "assistant" if r == "ai" else "user", "content": t} for r, t in c.execute(
+        "SELECT role, text FROM turns WHERE role IN ('user','ai') AND text != '' ORDER BY id DESC LIMIT 4000")]
+    c.close()
+    rows.reverse()
+    out = []
+    for i in range(len(rows) - 1, n_turns, -1):
+        t = rows[i]
+        if (t["role"] == "user" and len(t["content"]) >= 8 and rows[i - 1]["role"] == "assistant"
+                and not re.search(r"歳|年齢|200|宇宙|星", t["content"])):
+            out.append((rows[i - n_turns + 1:i], t["content"]))
+            if len(out) == count:
+                break
+    return out
+
+
+def chat(url: str, msgs: list[dict], lora: float, temperature: float | None, seed: int) -> str:
+    body = {"model": "local", "messages": msgs, "max_tokens": 200, "seed": seed, "lora": [{"id": 0, "scale": lora}],
+            "chat_template_kwargs": {"enable_thinking": False}}
+    if temperature is not None:
+        body["temperature"] = temperature
+    r = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(body).encode(),
+                               headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=120) as resp:
+        return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", help="省略時は idle_talk.toml の [ports].llm")
+    ap.add_argument("--config", default=str(ROOT / "idle_talk.toml"))
+    ap.add_argument("--db", default=str(ROOT / "data" / "idle_talk.db"))
+    ap.add_argument("--personas", default=str(ROOT / "personas.toml"))
+    ap.add_argument("--persona", help="ペルソナの id (省略時は default)")
+    ap.add_argument("--turns", type=int, default=40)
+    ap.add_argument("--variants", default="", help="コンマ区切り (省略時は全部)")
+    ap.add_argument("--out", default=str(ROOT / ".cache" / "persona_fact_bench.jsonl"))
+    a = ap.parse_args()
+    raw = tomllib.loads(Path(a.config).read_text(encoding="utf-8")) if Path(a.config).is_file() else {}
+    url = a.url or f"http://127.0.0.1:{raw.get('ports', {}).get('llm', 8080)}"
+    temperature = raw.get("llm", {}).get("temperature")
+    book = PersonaBook(a.personas)
+    if a.persona:
+        book.select(a.persona)
+    lora = 1.0 if book.current.lora else 0.0
+    caps = capability_note(Capabilities(search=True, page=True, voice_id=True, vision=True, topics=True, weather=True))
+    variants = {k: v for k, v in systems(book).items() if not a.variants or k in a.variants.split(",")}
+    ds = dialogs(Path(a.db), Config().N_TURNS, a.turns)
+    print(f"persona={book.current.id} lora={lora} temperature={temperature} dialogs={len(ds)} "
+          f"履歴に年齢あり={sum(any(AGE.search(t['content']) for t in h) for h, _ in ds)}")
+
+    cases: list[tuple[str, int, list[dict]]] = []
+    for i, (hist, user) in enumerate(ds):
+        clean = [t for t in hist if t["role"] == "user" or not (AGE.search(t["content"]) or ORIGIN.search(t["content"]))]
+        last = {"role": "user", "content": user}
+        cases.append(("real", i, with_chat_note([*hist, last])))
+        cases.append(("clean", i, with_chat_note([*clean, last])))
+        topic = SPONT_TOPICS[i % len(SPONT_TOPICS)]
+        cases.append(("radio", i, [*clean, {"role": "user", "content": RADIO_PROMPT.format(topic=topic)}]))
+    for i, q in enumerate(ASKS * 3):
+        cases.append(("ask", i, with_chat_note([{"role": "user", "content": q}])))
+
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    count: dict[tuple[str, str], list[int]] = {}
+    with open(a.out, "w", encoding="utf-8") as f:
+        for name, system in variants.items():
+            for kind, i, msgs in cases:
+                text = chat(url, [{"role": "system", "content": system + caps}, *msgs], lora, temperature, i)
+                n = count.setdefault((name, kind), [0, 0, 0])
+                n[0] += 1
+                n[1] += bool(AGE.search(text))
+                n[2] += bool(ORIGIN.search(text))
+                f.write(json.dumps({"variant": name, "kind": kind, "i": i, "text": text}, ensure_ascii=False) + "\n")
+    print("書き方   場面   件数  年齢  宇宙・星  (ask の年齢は多いほど良い。ほかは少ないほど良い)")
+    for (name, kind), (n, age, origin) in count.items():
+        print(f"{name:8s} {kind:6s} {n:4d} {age:5d} {origin:6d}")
+
+
+if __name__ == "__main__":
+    main()
