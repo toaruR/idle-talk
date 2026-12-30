@@ -53,7 +53,7 @@ def test_short_reply_right_after_ai_voice_passes(tmp_path):
 
 
 def test_short_always_discarded_when_reply_window_zero(tmp_path):
-    """short_reply_s=0: AI の声の最中の「ハハ」でも止めず、直後の「はい」にも応答しない。3 字以上は通る。"""
+    """short_reply_s=0: AI の声の最中の「ハハ」は相槌として残して止めず、直後の「はい」にも応答しない。3 字以上は通る。"""
     async def run():
         d, b, store, gate = make_gated_asr(tmp_path, ["こんにちは", "ハハ", "はい", "それより明日は"])
         d.short_reply_s = 0
@@ -70,7 +70,7 @@ def test_short_always_discarded_when_reply_window_zero(tmp_path):
             await until(lambda: state(d) == "idle")
             b.speak()  # 話し終えた直後でも捨てる
             await asr_settled(d)
-            assert user_rows(store) == ["こんにちは"] and short_events(store) == 2 and state(d) == "idle"
+            assert user_rows(store) == ["こんにちは"] and short_events(store) == 1 and state(d) == "idle"
             b.speak()
             await asr_settled(d)
             assert user_rows(store)[-1] == "それより明日は"
