@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from idle_talk.capabilities import Capabilities, capability_note
 from idle_talk.config import Config
-from idle_talk.director import RADIO_PROMPT, SPONT_TOPICS
+from idle_talk.director import CARD_PROMPT, RADIO_CARD_PROMPT, RADIO_PROMPT, SPONT_TOPICS
 from idle_talk.persona import PersonaBook
 from idle_talk.talk_length import with_chat_note
 
@@ -33,6 +33,12 @@ ASKS = ("何歳なの？", "そういえば年はいくつだっけ？", "生ま
 NOTE = ("人物設定は、性格や考え方の前提です。年齢・出身・職業などの設定は、聞かれたときか、話の流れでどうしても必要なときだけ触れ、"
         "それ以外では自分から口にしないでください。")
 RADIO_CUE = "体験談は身近な出来事にし、自分の年齢や出身などの設定は持ち出さないでください。"
+AGE_CUE = "\n(自分の年齢や、何年生きてきたかは口にしないでください)"  # 自発発話の頼み方の末尾に足す。年齢だけに絞る
+CARDS = ("最近見かけたニュース「商店街に 30 年ぶりの新しいパン屋」(概要: 朝 6 時から焼きたてを売り、行列ができている。)",
+         "最近見かけたニュース「国産の小型ロケット、打ち上げに成功」(概要: 人工衛星 2 基を予定の軌道に入れた。)",
+         "最近見かけたニュース「樹齢 800 年の大杉、台風の被害から回復」(概要: 樹木医が 3 年かけて手当てした。)",
+         "X で話題になっている「初雪」",
+         "最近見かけたニュース「家庭用の会話ロボット、出荷が倍増」(概要: 一人暮らしの高齢者の購入が多い。)")
 AGE_SENTENCE = re.compile(r"年齢は[^。\n]*。")
 
 
@@ -43,12 +49,14 @@ def systems(book: PersonaBook) -> dict[str, str]:
     m = AGE_SENTENCE.search(prompt)
     out = {"base": base,
            "cue": base,  # system は変えず、独り語りの頼み方に RADIO_CUE を足す場合
+           "agecue": base,  # 同じく AGE_CUE を足す場合
            "after": base.replace(prompt, prompt + "\n" + NOTE),  # 人物設定の直後 (コードで足す場合)
            "end": base + "\n" + NOTE}  # 共通の話し方の末尾 (style_rules に書く場合)
     if m:
         s = m.group(0)
         out["reword"] = base.replace(s, s[:-1] + " (聞かれたときだけ答える)。")  # personas.toml の文言だけで直す場合
         out["reword+cue"] = out["reword"]
+        out["reword+agecue"] = out["reword"]
         out["none"] = base.replace(s, "")  # 年齢を書かない場合 (下限の目安)
     return out
 
@@ -115,6 +123,8 @@ def main() -> None:
         cases.append(("clean", i, with_chat_note([*clean, last])))
         topic = SPONT_TOPICS[i % len(SPONT_TOPICS)]
         cases.append(("radio", i, [*clean, {"role": "user", "content": RADIO_PROMPT.format(topic=topic)}]))
+        for kind, prompt in (("card", CARD_PROMPT), ("radiocard", RADIO_CARD_PROMPT)):  # 本番と同じく直近 2 件だけ渡す
+            cases.append((kind, i, [*clean[-2:], {"role": "user", "content": prompt.format(topic=CARDS[i % len(CARDS)])}]))
     for i, q in enumerate(ASKS * 3):
         cases.append(("ask", i, with_chat_note([{"role": "user", "content": q}])))
 
@@ -125,7 +135,9 @@ def main() -> None:
             for kind, i, msgs in cases:
                 if kind not in a.kinds.split(","):
                     continue
-                if kind == "radio" and name.endswith("cue"):
+                if kind in ("radio", "card", "radiocard") and name.endswith("agecue"):
+                    msgs = [*msgs[:-1], {**msgs[-1], "content": msgs[-1]["content"] + AGE_CUE}]
+                elif kind == "radio" and name.endswith("cue"):
                     last = msgs[-1]
                     msgs = [*msgs[:-1], {**last, "content": last["content"].removesuffix(")") + "。" + RADIO_CUE + ")"}]
                 text = chat(url, [{"role": "system", "content": system + caps}, *msgs], lora, temperature, i)
@@ -136,7 +148,7 @@ def main() -> None:
                 f.write(json.dumps({"variant": name, "kind": kind, "i": i, "text": text}, ensure_ascii=False) + "\n")
     print("書き方   場面   件数  年齢  宇宙・星  (ask の年齢は多いほど良い。ほかは少ないほど良い)")
     for (name, kind), (n, age, origin) in count.items():
-        print(f"{name:10s} {kind:6s} {n:4d} {age:5d} {origin:6d}")
+        print(f"{name:13s} {kind:9s} {n:4d} {age:5d} {origin:6d}")
 
 
 if __name__ == "__main__":
