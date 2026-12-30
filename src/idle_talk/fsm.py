@@ -28,7 +28,7 @@ class Ev(str, Enum):
     SILENCE = "silence"  # silence_ms, eot (終話判定結果)
     FIRST_CLAUSE = "first_clause"  # epoch
     PLAYBACK_DONE = "playback_done"  # epoch
-    JUDGED = "judged"  # verdict: backchannel|interrupt|unknown, elapsed_ms
+    JUDGED = "judged"  # verdict: interrupt|unknown
     DISCARDED = "discarded"  # 発話区間の認識結果が捨てられた (ASR 失敗・幻聴・語なし・自声)
     MUTE = "mute"
     IDLE_TIMEOUT = "idle_timeout"
@@ -45,7 +45,6 @@ class Event:
     eot: bool = False
     epoch: int | None = None
     verdict: str = ""
-    elapsed_ms: int = 0
     strong: bool = False  # 強い発話 / 停止語
     power_save_released: bool = False
 
@@ -106,7 +105,7 @@ def transition(ctx: Ctx, ev: Event, cfg: Config) -> tuple[Ctx, tuple[Action, ...
             return replace(ctx, state=State.USER_SPEAKING), (_A("start_asr"), _A("abort_background"))
         return ctx, ()
 
-    if k is Ev.DISCARDED:  # 行14: 雑音・自声だった発話は無かったことにする
+    if k is Ev.DISCARDED:  # 行14: 雑音・自声・相槌だった発話は無かったことにする
         if s in (State.USER_SPEAKING, State.EOT_CHECK):
             return replace(ctx, state=State.IDLE), (_A("discard_segment"),)
         if s is State.INTERRUPT_CHECK:
@@ -149,9 +148,7 @@ def transition(ctx: Ctx, ev: Event, cfg: Config) -> tuple[Ctx, tuple[Action, ...
         if k is Ev.VAD_END and ev.seg_ms < cfg.MIN_SEG:  # 行15: 短い物音は認識に回らない。再生を続ける
             return replace(ctx, state=State.AI_PLAYING), (_A("resume", ctx.epoch),)
         if k is Ev.JUDGED:
-            if ev.verdict == "backchannel" and ev.elapsed_ms <= cfg.T_confirm:  # 行10
-                return replace(ctx, state=State.AI_PLAYING), (_A("resume", ctx.epoch),)
-            n = _bump(ctx.epoch)  # 行11: 割り込み / 判断不能 / T_confirm 超過の相槌 (語が認識された場合のみ)
+            n = _bump(ctx.epoch)  # 行11: 割り込み / 判断不能 (語が認識された場合のみ。相槌は DISCARDED で再生に戻る)
             return replace(ctx, state=State.USER_SPEAKING, epoch=n), (_A("cancel", n), _A("discard_old"), _A("stop_tts"))
         return ctx, ()
 
