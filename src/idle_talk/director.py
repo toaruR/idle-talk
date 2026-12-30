@@ -53,6 +53,7 @@ from .store import Store
 from .topics import PICK_MAX, QuestionRatio, mark_used, parse_pick, pick_messages, select_cards
 from .silero_vad import SPEECH_ON as SILERO_ON
 from .silero_vad import SileroVad
+from .soft_voice import SoftVoice
 from .speaker_track import WINDOW_MS, ChangeDetector, SpeakerTrack
 from .vad import FRAME_MS, EnergyVad, Vad, rms
 from .voice_id import (ASK_MAX, ASK_PROMPT, ASK_QUESTION, ASKED_PROMPT, MIN_VOICE_MS, UNNAMED_PROMPT, VoiceBook,
@@ -96,6 +97,10 @@ DRAMA_SELF_KIND = "drama_self_suppressed"  # 共有した音に入った AI の�
 DRAMA_CONTEXT_PROMPT = "\n利用者と一緒にドラマを見ています。直近の台詞 (音声認識なので誤りを含みます):\n{lines}\n"
 # 「なし」の代わりに「聞こえなくて分からない」と言うことがある (実機 2026-10-14)。言っても楽しくないので黙る
 DRAMA_UNHEARD = re.compile(r"聞こえ(な|ず)|聞き取れ|分から(な|ず)|わから(な|ず)")
+SOFT_UID_BASE = 1 << 31  # 短い声 (soft_voice) の認識要求の番号。Ingress の utterance_id と重ねない
+BC_NOTE_MAX = 3  # LLM に伝える相槌の数 (新しい方から)
+BC_NOTE = ("\n\nあなたが直前に話している間、相手は {words} と相槌を打って聞いていました。"
+           "相手が関心を持って聞いていたつもりで、今の話に合うときだけ軽くふれて話してください (相槌をそのまま引用しない)。")
 USER_BC_KIND = "user_backchannel"  # AI の話の途中の相槌を聞き流して話し続けた 1 回 = 1 行
 QUESTION_REPLY_S = 1.5  # AI の問いかけを言い終えてからこの秒数以内に話し始めた「はい」「そうですね」は返事とみなす
 SHORT_KIND = "short_discarded"  # 文脈の無い短い認識結果 (物音の聞き違い) を捨てた 1 回 = 1 行
@@ -253,6 +258,10 @@ class IdleTalkDirector:
         self._ai_text = ""  # 直近の AI 発話 (相槌除く) の送出済み本文。自声の認識結果を捨てる判定に使う
         self._ai_prev = ""  # その 1 つ前の AI 発話。ドラマの区間は認識が遅れて次の発話と重なるので両方と比べる
         self._speech_in_ai = False  # 現在の利用者発話が AI 再生中 (自発発話を含む) に始まったか
+        self.soft = SoftVoice()  # AI の再生中の、発話として始まらない短い声 (相槌)
+        self._soft_n = 0
+        self._soft_busy = False
+        self._bc_notes: list[tuple[int, str]] = []  # 利用者の相槌 (打たれた AI 発話の utterance_id, 語)。次の発話の LLM に伝える
         self._spont_hold = False  # 自発発話の再生中に音を拾い、取消を認識結果まで保留している (duck 中)
         self.backchannel: Backchannel | None = None
         self._bc_silence_ms = 0
@@ -558,6 +567,61 @@ class IdleTalkDirector:
             return False
         return self._asked_at is None or self._asked_at < self._speech_at - QUESTION_REPLY_S
 
+    def _note_backchannel(self, uid: int, text: str, utt: int | None) -> None:
+        """利用者の相槌を記録し、次の AI の発話で LLM に伝える。履歴・記憶には積まない。"""
+        log.info("user backchannel: utterance %d %r", uid, text)
+        talk_log.info("USER(相槌): %s", text)
+        self.store.add_event(self.now_ms(), self.epoch.current, USER_BC_KIND,
+                             json.dumps({"utterance_id": uid, "text": text}, ensure_ascii=False))
+        self._show_heard(uid, text)
+        self.spontaneous.on_user_speech()  # 聞いている: 無反応による待ち時間の延長を戻す
+        if utt is not None:
+            self._bc_notes = (self._bc_notes + [(utt, text)])[-BC_NOTE_MAX:]
+
+    def _backchannel_note(self) -> str:
+        words = dict.fromkeys(re.sub(r"[。、!！]+$", "", t) for _, t in self._bc_notes)
+        return BC_NOTE.format(words="".join(f"「{w}」" for w in words)) if words else ""
+
+    # ---- 発話として始まらない短い声 (soft_voice) ----
+    def _soft_feed(self, frame: bytes, threshold: float) -> None:
+        """Ingress に渡した後のフレームを見る。普段の経路が発話を始めたらそちらに任せて捨てる。"""
+        if (self.ingress._buf is not None or threshold <= 0 or self.ingress.asr is None
+                or self.pc_on or self.transcribe_on or self.drama_on or self.handoff_on):
+            self.soft.reset()
+            return
+        pcm = self.soft.feed(frame, rms(frame) >= threshold, self.ingress.vad.playing and self._cur is not None)
+        if pcm is not None and not self._soft_busy and self._cur is not None and self.ingress.asr_pending == 0:
+            self._soft_asr(pcm, self._cur["utt"])
+
+    def _soft_asr(self, pcm: bytes, utt: int) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # ループ外 (同期テスト): 相槌は拾わなくてよい
+            return
+        self._soft_n += 1
+        uid, name = SOFT_UID_BASE + self._soft_n, self.ingress._put_shm(pcm)
+        self._soft_busy = True
+        session = self._audio_session
+
+        def done(fut: Future) -> None:
+            self._soft_busy = False
+            self.ingress.release(name)
+            if fut.cancelled() or session != self._audio_session:
+                return
+            if fut.exception() is not None:
+                log.warning("soft voice asr failed: %s", fut.exception())
+            elif fut.result() is not None:
+                self._on_soft_voice(uid, fut.result()["text"], utt)
+        self._asr_pool.submit(self.ingress.asr.transcribe, uid, name, len(pcm) / 32000).add_done_callback(
+            lambda f: loop.is_closed() or loop.call_soon_threadsafe(done, f))
+
+    def _on_soft_voice(self, uid: int, text: str, utt: int) -> None:
+        """相槌なら記録する。それ以外 (物音の聞き違い・AI の声の回り込み) は再生に触れずに捨てる。"""
+        if not _alnum(text) or not is_backchannel(text) or self._is_echo(uid, text):
+            log.info("soft voice discarded: %r", text)  # 拾えなかった相槌の調整用
+            return
+        self._note_backchannel(uid, text, utt)
+
     def _pump(self) -> None:
         self.fsm.pump()
 
@@ -650,7 +714,9 @@ class IdleTalkDirector:
         self.ingress.vad.bleed = self.drama_on and self.drama.sounding()
         for i in range(0, len(pcm), FRAME_BYTES):
             before, was_speaking = self.fsm.ctx.state, self.ingress._buf is not None
+            threshold = getattr(self.ingress.vad, "current_threshold", 0.0)
             self.ingress.feed(pcm[i:i + FRAME_BYTES])
+            self._soft_feed(pcm[i:i + FRAME_BYTES], threshold)
             if self.transcribe_on:
                 self._partial_tick()
                 self._voiced_last = self._voiced(pcm[i:i + FRAME_BYTES])
@@ -750,21 +816,18 @@ class IdleTalkDirector:
             self.store.add_event(self.now_ms(), self.epoch.current, DRAMA_ECHO_KIND,
                                  json.dumps({"utterance_id": uid, "text": text, "by": why}, ensure_ascii=False))
             return False
-        if self._out_of_context(in_ai, text) and not self._awaiting_residence():
+        short = self._out_of_context(in_ai, text) and not self._awaiting_residence()
+        # AI の声の最中の「うん」「はい」は 2 字以下でも相槌として残す (捨てると聞いていないように見えた。実機 2026-12-31)
+        if self._heard_out(in_ai, text) or (short and in_ai and is_backchannel(text)):
+            self._note_backchannel(uid, text, self._cur["utt"] if self._cur is not None else None)  # 止めずに話し続ける
+            self._m_abandon()
+            return False  # Ingress が DISCARDED を送り、duck を戻す (続きの発話があればその結果で決める)
+        if short:
             log.info("short transcript out of context discarded: utterance %d %r", uid, text)
             self.ingress.hold(uid)
             self.store.add_event(self.now_ms(), self.epoch.current, SHORT_KIND,
                                  json.dumps({"utterance_id": uid, "text": text}, ensure_ascii=False))
             return False
-        if self._heard_out(in_ai, text):  # 止めずに話し続ける。履歴・記憶には積まない
-            log.info("user backchannel: utterance %d %r", uid, text)
-            talk_log.info("USER(相槌): %s", text)
-            self.store.add_event(self.now_ms(), self.epoch.current, USER_BC_KIND,
-                                 json.dumps({"utterance_id": uid, "text": text}, ensure_ascii=False))
-            self._show_heard(uid, text)
-            self._m_abandon()
-            self.spontaneous.on_user_speech()  # 聞いている: 無反応による待ち時間の延長を戻す
-            return False  # Ingress が DISCARDED を送り、duck を戻す (続きの発話があればその結果で決める)
         if self._wants_handoff(text):
             self._start_handoff(uid, text)
             return False  # 応答しない (休止に入ってから DISCARDED が届くので待機には戻らない)
@@ -2004,7 +2067,8 @@ class IdleTalkDirector:
         memories = memory_prompt(self.store, self.personas.current_id, self._speaker,
                                  include_speaker=self.voices is None or self._speaker is not None)
         system = (self.personas.system_prompt() + memories
-                  + self._speaker_section(ask) + self._mode_section() + self._question_note(rows))
+                  + self._speaker_section(ask) + self._mode_section() + self._question_note(rows)
+                  + self._backchannel_note())
         lines = self.drama.context_text() if self.drama_on else ""
         if lines:
             system += DRAMA_CONTEXT_PROMPT.format(lines=lines)
@@ -2147,4 +2211,5 @@ class IdleTalkDirector:
         c, self._cur = self._cur, None
         if c is None:
             return
+        self._bc_notes = [n for n in self._bc_notes if n[0] == c["utt"]]  # 伝えるのは次の発話だけ
         return self.history.commit(c["epoch"], c["utt"], self.now_ms(), interrupted=interrupted)
