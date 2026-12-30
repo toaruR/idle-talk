@@ -10,7 +10,7 @@ from mocks_browser import MockBrowser
 from idle_talk import topics
 from idle_talk.clients import AsrClient
 from idle_talk.config import Config
-from idle_talk.director import IdleTalkDirector
+from idle_talk.director import SPONT_AGE_NOTE, IdleTalkDirector
 from idle_talk.fsm import Ev, Event
 from idle_talk.spontaneous import Spontaneous, in_quiet_hours
 from idle_talk.store import Store
@@ -330,6 +330,7 @@ def test_radio_no_question_prompt_and_no_idle_timeout(tmp_path):
         assert d.spontaneous_tick() == "spontaneous"
         await until(lambda: not d.spontaneous.pending)
         assert "返事を求めない" in seen[0][-1]["content"]
+        assert seen[0][-1]["content"].endswith(SPONT_AGE_NOTE)  # 人物設定の年齢を持ち出させない
         d.clock_.advance(1800)  # 無操作でも休止せず話し続ける
         assert d.spontaneous_tick() == "spontaneous"
         assert d.fsm.ctx.state.value == "idle"
@@ -508,6 +509,7 @@ def test_topic_card_trims_history_and_forbids_repeating_scenery(tmp_path):
         assert [m["content"][-1] for m in msgs[1:-1]] == ["4", "5"]  # 直近 CARD_TURNS 件だけ
         assert "繰り返さず" in msgs[-1]["content"] and "返事を求めない" in msgs[-1]["content"]
         assert "直前の話の続き" not in msgs[-1]["content"]
+        assert msgs[-1]["content"].endswith(SPONT_AGE_NOTE)
         seen.clear()
         d.clock_.advance(3)
         assert d.spontaneous_tick() == "spontaneous"  # カードが無ければ従来どおり全履歴

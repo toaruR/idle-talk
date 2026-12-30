@@ -5,6 +5,8 @@
 言及した AI の発話を履歴から抜いた場合 (clean) とそのままの場合 (real) を分けて数える。
 年齢を聞かれたら答えられるか (ask) も確かめる。
 
+本番は reword+agecue。結果は docs/research/2026-12-30-persona-age.md。
+
   python tools/persona_fact_bench.py --persona uzu --turns 40
 """
 from __future__ import annotations
@@ -23,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from idle_talk.capabilities import Capabilities, capability_note
 from idle_talk.config import Config
-from idle_talk.director import CARD_PROMPT, RADIO_CARD_PROMPT, RADIO_PROMPT, SPONT_TOPICS
+from idle_talk.director import CARD_PROMPT, RADIO_CARD_PROMPT, RADIO_PROMPT, SPONT_AGE_NOTE, SPONT_TOPICS
 from idle_talk.persona import PersonaBook
 from idle_talk.talk_length import with_chat_note
 
@@ -33,28 +35,28 @@ ASKS = ("何歳なの？", "そういえば年はいくつだっけ？", "生ま
 NOTE = ("人物設定は、性格や考え方の前提です。年齢・出身・職業などの設定は、聞かれたときか、話の流れでどうしても必要なときだけ触れ、"
         "それ以外では自分から口にしないでください。")
 RADIO_CUE = "体験談は身近な出来事にし、自分の年齢や出身などの設定は持ち出さないでください。"
-AGE_CUE = "\n(自分の年齢や、何年生きてきたかは口にしないでください)"  # 自発発話の頼み方の末尾に足す。年齢だけに絞る
 CARDS = ("最近見かけたニュース「商店街に 30 年ぶりの新しいパン屋」(概要: 朝 6 時から焼きたてを売り、行列ができている。)",
          "最近見かけたニュース「国産の小型ロケット、打ち上げに成功」(概要: 人工衛星 2 基を予定の軌道に入れた。)",
          "最近見かけたニュース「樹齢 800 年の大杉、台風の被害から回復」(概要: 樹木医が 3 年かけて手当てした。)",
          "X で話題になっている「初雪」",
          "最近見かけたニュース「家庭用の会話ロボット、出荷が倍増」(概要: 一人暮らしの高齢者の購入が多い。)")
+ASKED_ONLY = " (聞かれたときだけ答える)"
 AGE_SENTENCE = re.compile(r"年齢は[^。\n]*。")
 
 
 def systems(book: PersonaBook) -> dict[str, str]:
     """書き方の名前 -> system の人物設定の部分。"""
-    base = book.system_prompt()
-    prompt = book.current.prompt
+    base = book.system_prompt().replace(ASKED_ONLY, "")  # 添える前の書き方に戻して比べる
+    prompt = book.current.prompt.replace(ASKED_ONLY, "")
     m = AGE_SENTENCE.search(prompt)
     out = {"base": base,
            "cue": base,  # system は変えず、独り語りの頼み方に RADIO_CUE を足す場合
-           "agecue": base,  # 同じく AGE_CUE を足す場合
+           "agecue": base,  # 同じく SPONT_AGE_NOTE を足す場合
            "after": base.replace(prompt, prompt + "\n" + NOTE),  # 人物設定の直後 (コードで足す場合)
            "end": base + "\n" + NOTE}  # 共通の話し方の末尾 (style_rules に書く場合)
     if m:
         s = m.group(0)
-        out["reword"] = base.replace(s, s[:-1] + " (聞かれたときだけ答える)。")  # personas.toml の文言だけで直す場合
+        out["reword"] = base.replace(s, s[:-1] + ASKED_ONLY + "。")  # personas.toml の文言だけで直す場合
         out["reword+cue"] = out["reword"]
         out["reword+agecue"] = out["reword"]
         out["none"] = base.replace(s, "")  # 年齢を書かない場合 (下限の目安)
@@ -136,7 +138,7 @@ def main() -> None:
                 if kind not in a.kinds.split(","):
                     continue
                 if kind in ("radio", "card", "radiocard") and name.endswith("agecue"):
-                    msgs = [*msgs[:-1], {**msgs[-1], "content": msgs[-1]["content"] + AGE_CUE}]
+                    msgs = [*msgs[:-1], {**msgs[-1], "content": msgs[-1]["content"] + SPONT_AGE_NOTE}]
                 elif kind == "radio" and name.endswith("cue"):
                     last = msgs[-1]
                     msgs = [*msgs[:-1], {**last, "content": last["content"].removesuffix(")") + "。" + RADIO_CUE + ")"}]
