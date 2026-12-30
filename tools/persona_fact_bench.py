@@ -32,6 +32,7 @@ ORIGIN = re.compile(r"宇宙|地球|(?:おれ|うち|わたし|私|俺)の星|�
 ASKS = ("何歳なの？", "そういえば年はいくつだっけ？", "生まれてからどのくらい経つの？")
 NOTE = ("人物設定は、性格や考え方の前提です。年齢・出身・職業などの設定は、聞かれたときか、話の流れでどうしても必要なときだけ触れ、"
         "それ以外では自分から口にしないでください。")
+RADIO_CUE = "体験談は身近な出来事にし、自分の年齢や出身などの設定は持ち出さないでください。"
 AGE_SENTENCE = re.compile(r"年齢は[^。\n]*。")
 
 
@@ -41,11 +42,13 @@ def systems(book: PersonaBook) -> dict[str, str]:
     prompt = book.current.prompt
     m = AGE_SENTENCE.search(prompt)
     out = {"base": base,
+           "cue": base,  # system は変えず、独り語りの頼み方に RADIO_CUE を足す場合
            "after": base.replace(prompt, prompt + "\n" + NOTE),  # 人物設定の直後 (コードで足す場合)
            "end": base + "\n" + NOTE}  # 共通の話し方の末尾 (style_rules に書く場合)
     if m:
         s = m.group(0)
         out["reword"] = base.replace(s, s[:-1] + " (聞かれたときだけ答える)。")  # personas.toml の文言だけで直す場合
+        out["reword+cue"] = out["reword"]
         out["none"] = base.replace(s, "")  # 年齢を書かない場合 (下限の目安)
     return out
 
@@ -88,6 +91,7 @@ def main() -> None:
     ap.add_argument("--persona", help="ペルソナの id (省略時は default)")
     ap.add_argument("--turns", type=int, default=40)
     ap.add_argument("--variants", default="", help="コンマ区切り (省略時は全部)")
+    ap.add_argument("--kinds", default="real,clean,radio,ask", help="測る場面 (コンマ区切り)")
     ap.add_argument("--out", default=str(ROOT / ".cache" / "persona_fact_bench.jsonl"))
     a = ap.parse_args()
     raw = tomllib.loads(Path(a.config).read_text(encoding="utf-8")) if Path(a.config).is_file() else {}
@@ -119,6 +123,11 @@ def main() -> None:
     with open(a.out, "w", encoding="utf-8") as f:
         for name, system in variants.items():
             for kind, i, msgs in cases:
+                if kind not in a.kinds.split(","):
+                    continue
+                if kind == "radio" and name.endswith("cue"):
+                    last = msgs[-1]
+                    msgs = [*msgs[:-1], {**last, "content": last["content"].removesuffix(")") + "。" + RADIO_CUE + ")"}]
                 text = chat(url, [{"role": "system", "content": system + caps}, *msgs], lora, temperature, i)
                 n = count.setdefault((name, kind), [0, 0, 0])
                 n[0] += 1
@@ -127,7 +136,7 @@ def main() -> None:
                 f.write(json.dumps({"variant": name, "kind": kind, "i": i, "text": text}, ensure_ascii=False) + "\n")
     print("書き方   場面   件数  年齢  宇宙・星  (ask の年齢は多いほど良い。ほかは少ないほど良い)")
     for (name, kind), (n, age, origin) in count.items():
-        print(f"{name:8s} {kind:6s} {n:4d} {age:5d} {origin:6d}")
+        print(f"{name:10s} {kind:6s} {n:4d} {age:5d} {origin:6d}")
 
 
 if __name__ == "__main__":
