@@ -104,6 +104,10 @@ flowchart LR
   - CUDA の DLL は pip で入れたものから読む。
   - ONNX 版の認識結果は、NeMo 版と 7,025 件すべてで一致した。
   - asr-ja-bench (JSUT・JVNV・FLEURS) で、CER strict は ReazonSpeech の 7.36% から 4.79% に下がった。比較は `docs/research/2026-10-31-asr-comparison-haas-ja.md`。
+- `haas15-cpu` は Haas-ja-v1.5 の sherpa-onnx int8 版 (非公式の変換) を CPU で動かす (`load_haas15_cpu_model`)。
+  - モデルは `[asr].haas15_cpu_dir` (既定 `data/models/haas-ja-v1.5-sherpa-int8-fast`) から読む。`model_type="nemo_transducer"`・128 次元で読む。
+  - 重なる声で空を返すことがあるので、`haas15` と同じく `[asr].fallback` が使える。
+  - 会話 160 クリップで CER 3.7%・中央値 333ms (Kanaria は 4.7%・210ms)。比較は `docs/research/2026-12-31-haas15-sherpa-fast.md`。
 - `cohere` は Cohere Transcribe 2 を transformers で動かす (`load_cohere_model`、2026-12-13 に試用として追加)。
   - モデルは `[asr].cohere_model` (既定 Nano `CohereLabs/cohere-transcribe-2.0-nano`)。初回に Hugging Face から取得する。
   - `[asr].gpu` の GPU に bf16 で載せる (-1 なら CPU・float32)。`language="ja"` で 1 発話ずつ認識し、`HaasModel` に包んで物音・幻聴の除外を通す。

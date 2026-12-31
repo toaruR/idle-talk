@@ -324,6 +324,34 @@ def test_load_asr_haas15_dir(tmp_path):
         load_asr(f)
 
 
+def test_haas15_cpu_loads_as_nemo_transducer_and_warms_up(monkeypatch, tmp_path):
+    for k in ("encoder.tuned", "decoder", "joiner"):
+        (tmp_path / f"{k}.onnx").write_bytes(b"")
+    got, warm = {}, []
+    monkeypatch.setattr(asr_worker.ReazonModel, "recognize", lambda self, a: warm.append(len(a)) or "")
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(
+        OfflineRecognizer=SimpleNamespace(from_transducer=lambda **kw: got.update(kw))))
+    m = asr_worker.load_asr_model(Asr(engine="haas15-cpu", haas15_cpu_dir=str(tmp_path), threads=3))
+    assert isinstance(m, asr_worker.ReazonModel) and warm == [16000]
+    assert got["encoder"] == str(tmp_path / "encoder.tuned.onnx") and got["num_threads"] == 3
+    assert got["model_type"] == "nemo_transducer" and got["feature_dim"] == 128
+
+
+def test_haas15_cpu_missing_model_dir_exits_nonzero(monkeypatch, capsys, tmp_path):
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(OfflineRecognizer=None))
+    f = tmp_path / "s.toml"
+    f.write_text(f'[asr]\nengine = "haas15-cpu"\nhaas15_cpu_dir = "{(tmp_path / "none").as_posix()}"\n', encoding="utf-8")
+    rc = asr_worker.main(["--config", str(f), "--port", "0"],
+                         run=lambda s: (_ for _ in ()).throw(AssertionError("served")))
+    assert rc != 0 and "haas15_cpu_dir" in capsys.readouterr().err
+
+
+def test_haas15_cpu_supports_fallback():
+    m = asr_worker.load_fallback(Asr(engine="haas15-cpu", fallback="kanaria"), FakeModel([]),
+                                 load=lambda asr: FakeModel([seg("やあ")]), load_vad=lambda: "vad")
+    assert isinstance(m, asr_worker.FallbackModel)
+
+
 # ---------------- [asr].fallback (haas15 の特殊モード) ----------------
 
 AUDIO_1S = np.zeros(16000, np.float32)
