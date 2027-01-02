@@ -368,7 +368,7 @@ def test_load_aivis_launch_rejects_invalid(tmp_path, body):
         load_aivis_launch(f)
 
 
-@pytest.mark.parametrize("kind", ["f16", "q8_0"])
+@pytest.mark.parametrize("kind", ["f16", "q8_0", "q4_0"])
 def test_llm_cache_type_sets_both_k_and_v(tmp_path, kind):
     f = tmp_path / "s.toml"
     f.write_text(f'[llm]\nmodel = "m.gguf"\ncache_type = "{kind}"\n', encoding="utf-8")
