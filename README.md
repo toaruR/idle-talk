@@ -117,6 +117,18 @@ Haas-ja-v1.0 は GPU で動く音声認識です。ReazonSpeech と切り換え�
    - `data/asr_worker.log` に `haas15 on CUDAExecutionProvider` と出れば GPU で動いています。
    - `Haas-ja-v1.5-int8` は CPU 向けです（CUDA ではかえって遅い）。CPU で使うなら `haas15_dir` をそのフォルダにして `gpu = -1`。
 
+#### Haas-ja-v1.5 を CPU で（haas15-cpu）
+
+[sherpa-onnx 向けの int8 版](https://huggingface.co/mikasa0231/Haas-ja-v1.5-sherpa-onnx-int8-fast)（非公式の変換、Apache-2.0）を CPU で動かします。
+VRAM を使わず、会話の誤りは haas15 とほぼ同じです。認識は Kanaria の約 1.6〜2.4 倍かかります（[比較](docs/research/2026-12-31-haas15-sherpa-fast.md)）。
+
+1. `pip install sherpa-onnx`（reazon・kanaria を使っていれば導入済み）
+2. モデル（約 680MB）を `data/models/haas-ja-v1.5-sherpa-int8-fast/` に置く。
+   ```
+   hf download mikasa0231/Haas-ja-v1.5-sherpa-onnx-int8-fast --revision 6f056441f35d650261e86f0a9d19b65fd7419bf8 --include "*.onnx" tokens.txt --local-dir data/models/haas-ja-v1.5-sherpa-int8-fast
+   ```
+3. `idle-talk.cmd asr haas15-cpu` で切り換える（`kanaria` で戻す）。下の特殊モードも `asr haas15-cpu --fallback kanaria` で使えます。
+
 **特殊モード（haas15 + kanaria）**：haas15 は、テレビ・ドラマの声が自分の声と同じくらいの大きさで重なると、何も書かずに空を返します。
 そのあいだ文字起こし・返事が止まったように見えます。特殊モードでは、haas15 が空を返した区間のうち声の多いものだけを kanaria で認識し直します。
 

@@ -120,12 +120,12 @@ def test_e2_backchannel_during_playback_does_not_cancel(tmp_path):
                 b.playback(ep, utt, 0, "started", pos=100)
                 before = d.history._pos[(ep, utt)][0]
                 d.texts_q.append("うん")
-                b.speak()  # 再生中の相槌: duck -> T_confirm 内に判定 -> resume
+                b.speak()  # 再生中の相槌: duck -> 認識 -> resume
                 await asr_settled(d)
                 assert b.of("cancel") == [] and len(b.of("duck")) == 1
                 assert len(b.of("resume")) == 1 and state(d) == "ai_playing"
                 assert d.epoch.current == ep
-                b.playback(ep, utt, 0, "finished", pos=900)  # T_confirm 後に再生位置が進行
+                b.playback(ep, utt, 0, "finished", pos=900)  # 再生位置が進行
                 assert d.history._pos[(ep, utt)][0] > before
                 b.playback(ep, utt, 1, "finished", pos=1800)
                 await until(lambda d=d, store=store: state(d) == "idle" and ai_rows(store, 1))
@@ -135,18 +135,91 @@ def test_e2_backchannel_during_playback_does_not_cancel(tmp_path):
     asyncio.run(run())
 
 
-def test_e2_backchannel_after_t_confirm_is_cancelled(tmp_path):
+async def playing(d, b):
+    """応答の 1 節目を再生している途中まで進めて (epoch, utterance_id) を返す。"""
+    b.speak()
+    await until(lambda: state(d) == "ai_playing" and d._gen_done)
+    ep, utt = d.epoch.current, b.chunks[0][1]
+    b.playback(ep, utt, 0, "started", pos=100)
+    return ep, utt
+
+
+def test_e2_slow_backchannel_keeps_talking_and_is_not_a_turn(tmp_path):
+    """認識に T_confirm より長くかかっても、相槌なら話し続ける。履歴には積まず events に残す。"""
     async def run():
-        d, b, store = make(tmp_path, auto_playback=False, asr_delay=CFG.T_confirm / 1000)
+        d, b, store = make(tmp_path, auto_playback=False, asr_delay=CFG.T_confirm * 3 / 1000)
         try:
+            ep, _ = await playing(d, b)
+            d.texts_q.append("なるほどね。")
             b.speak()
-            await until(lambda: state(d) == "ai_playing" and d._gen_done)
-            d.texts_q.append("うん")
-            b.speak()  # ASR が T_confirm 以降に返る -> 判断不能として cancel
             await asr_settled(d)
-            assert len(b.of("cancel")) == 1 and b.of("resume") == []
-            await until(lambda: d._task is not None and d._task.done())
+            assert b.of("cancel") == [] and len(b.of("resume")) == 1
+            assert state(d) == "ai_playing" and d.epoch.current == ep and d.calls["n"] == 1
+            assert [r["text"] for r in store.query("SELECT text FROM turns WHERE role='user'")] == ["こんにちは"]
+            assert len(store.query("SELECT id FROM events WHERE kind='user_backchannel'")) == 1
         finally:
+            store.close()
+    asyncio.run(run())
+
+
+def test_e2_backchannel_then_more_words_still_interrupts(tmp_path):
+    """「うん」の認識待ちの間に続きを話し始めたら、相槌では戻さず続きの結果で止める。"""
+    async def run():
+        d, b, store, gate = make_gated_asr(tmp_path, ["こんにちは", "うん", "それより明日の予定は"])
+        try:
+            gate.set()
+            await playing(d, b)
+            gate.clear()
+            b.speak()
+            b.speak()
+            gate.set()
+            await asr_settled(d)
+            assert b.of("resume") == [] and len(b.of("cancel")) == 1
+            await until(lambda: state(d) in ("preparing", "ai_playing"))
+        finally:
+            gate.set()
+            store.close()
+    asyncio.run(run())
+
+
+def test_e2_reply_to_question_is_not_backchannel(tmp_path):
+    """問いかけを言い終えた直後の「そうですね」は返事: 止めて応答する。時間が経っていれば相槌。"""
+    async def run():
+        for i, (wait, cancels) in enumerate(((0.5, 1), (5.0, 0))):
+            sub = tmp_path / f"{i}"
+            sub.mkdir()
+            d, b, store = make(sub, tokens=("猫は好き？", "私は好きだよ。"), auto_playback=False)
+            try:
+                ep, utt = await playing(d, b)
+                b.playback(ep, utt, 0, "finished", pos=900)
+                d.clock_.advance(wait)
+                d.texts_q.append("そうですね")
+                b.speak()
+                await asr_settled(d)
+                assert len(b.of("cancel")) == cancels
+                await until(lambda d=d: d._task is None or d._task.done())
+            finally:
+                store.close()
+    asyncio.run(run())
+
+
+def test_e2_backchannel_after_last_clause_gets_response(tmp_path):
+    """認識を待つ間に話し終えた: 話し続けるものが無いので、普段どおり応答する。"""
+    async def run():
+        d, b, store, gate = make_gated_asr(tmp_path, ["こんにちは", "なるほど"])
+        try:
+            gate.set()
+            ep, utt = await playing(d, b)
+            gate.clear()
+            b.speak()
+            for cid in sorted({c[2] for c in b.chunks}):
+                b.playback(ep, utt, cid, "finished", pos=900)
+            gate.set()
+            await asr_settled(d)
+            assert len(b.of("cancel")) == 1
+            await until(lambda: state(d) in ("preparing", "ai_playing"))
+        finally:
+            gate.set()
             store.close()
     asyncio.run(run())
 

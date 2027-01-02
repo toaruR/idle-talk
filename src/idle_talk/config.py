@@ -368,6 +368,7 @@ def load_search(path: str | Path = SETTINGS_FILE) -> Search:
 class Asr(NamedTuple):
     """[asr]: 音声認識のエンジン。reazon は ReazonSpeech (sherpa-onnx, CPU)、haas は Haas-ja-v1.0 (onnxruntime, GPU)、
     haas15 は Haas-ja-v1.5 の公式 ONNX 版 (onnxruntime, GPU。推論は idle_talk.haas_asr)、
+    haas15-cpu は Haas-ja-v1.5 の sherpa-onnx int8 版 (sherpa-onnx, CPU。非公式の変換)、
     kanaria は Kanaria v1.0 (sherpa-onnx, CPU。ReazonSpeech と同じ読み込み)、whisper は faster-whisper small (GPU)、cohere は Cohere Transcribe 2 (transformers + torch、GPU)。"""
     engine: str = "reazon"
     model_dir: str = "data/models/reazonspeech"  # reazon の encoder/decoder/joiner*.onnx と tokens.txt
@@ -385,11 +386,13 @@ class Asr(NamedTuple):
     # 特殊モード: haas15 が空を返し、声の多い区間だけこのエンジンで認識し直す ("" は通常のモードで、読み込みもしない)。
     # haas15 は別の声 (テレビ・ドラマ) が同じくらいの大きさで重なると空を返した (docs/research/2026-12-18-haas-ja-v1.5.md)
     fallback: str = ""
+    # haas15-cpu の encoder/decoder/joiner*.onnx と tokens.txt (mikasa0231/Haas-ja-v1.5-sherpa-onnx-int8-fast)
+    haas15_cpu_dir: str = "data/models/haas-ja-v1.5-sherpa-int8-fast"
 
 
-ASR_ENGINES = ("reazon", "kanaria", "haas", "haas15", "whisper", "cohere")
+ASR_ENGINES = ("reazon", "kanaria", "haas", "haas15", "haas15-cpu", "whisper", "cohere")
 ASR_FALLBACKS = ("", "kanaria", "reazon")  # [asr].fallback (haas15 の特殊モード)。"" は通常のモード
-FALLBACK_ENGINES = ("haas15",)  # fallback が効くエンジン
+FALLBACK_ENGINES = ("haas15", "haas15-cpu")  # fallback が効くエンジン
 
 
 def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
@@ -397,7 +400,7 @@ def load_asr(path: str | Path = SETTINGS_FILE) -> Asr:
     raw = _read_section(path, "asr", Asr._fields)
     if "engine" in raw and raw["engine"] not in ASR_ENGINES:
         raise ValueError(f"[asr].engine must be one of {list(ASR_ENGINES)}: {raw['engine']!r}")
-    for k in ("model_dir", "kanaria_dir", "haas_dir", "haas15_dir", "cohere_model"):
+    for k in ("model_dir", "kanaria_dir", "haas_dir", "haas15_dir", "haas15_cpu_dir", "cohere_model"):
         if k in raw and (type(raw[k]) is not str or not raw[k]):
             raise ValueError(f"[asr].{k} must be a non-empty string: {raw[k]!r}")
     if "fallback" in raw and raw["fallback"] not in ASR_FALLBACKS:

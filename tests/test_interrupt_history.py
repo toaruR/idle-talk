@@ -5,11 +5,10 @@ import pytest
 from idle_talk.config import Config
 from idle_talk.history import PlaybackHistory, history_window
 from idle_talk.interrupt import (
-    classify,
-    in_confirm_window,
     initial_action,
+    is_backchannel,
+    is_question,
     is_strong_utt,
-    judge,
 )
 from idle_talk.store import Store
 
@@ -25,41 +24,29 @@ def test_other_word_duck():
     assert initial_action("今日は") == "duck"
 
 
-@pytest.mark.parametrize("w", ["うん", "へえ"])
-def test_backchannel_resume(w):
-    assert classify(w) == "backchannel"
-    assert judge(w, 0, 100) == "backchannel"
+@pytest.mark.parametrize("w", [
+    "うん", "うんうん。", "へえ", "へぇ〜", "ふーん", "はいっ", "ああ、はい", "なるほどね", "あ、なるほど", "そうなんだ。",
+    "そうなんですか", "そうですね", "うん、そうだね", "確かに", "マジか", "すごい!", "いいね", "フフフ。", "アハハハ", "ハ" * 200, "コホンッ!"])
+def test_backchannel(w):
+    assert is_backchannel(w)
 
 
-@pytest.mark.parametrize("w", ["うん？", "いや"])
+@pytest.mark.parametrize("w", [
+    "うん？", "そうなんですか?", "は" * 200 + "x", "はへ" * 14 + "x", "へふ" * 14 + "x", "うん" * 20, "いや", "待って", "ちょっと", "ストップ", "違う", "", "。", "むにゃ", "えっと", "いいよ", "分かった",
+    "ありがとう", "はい、ストップ", "うん、それでさ", "そうですけど", "すごいのはどっち", "なるほど、じゃあ明日は", "ほんまの地形"])
 def test_not_backchannel(w):
-    assert classify(w) != "backchannel"
-    assert judge(w, 0, 100) != "backchannel"
+    assert not is_backchannel(w)
 
 
-def test_unknown_cancels():
-    assert judge("むにゃ", 0, 100) == "unknown"
-    assert judge("", 0, 100) == "unknown"
+def test_question_clause():
+    assert all(is_question(t) for t in ("好き？", "「見た？」", "どう思いますか。"))
+    assert not any(is_question(t) for t in ("好きだよ。", "静かな朝だね。", ""))
 
 
 def test_strong_utt():
     assert is_strong_utt(0.2, 0.1, False)
     assert not is_strong_utt(0.19, 0.1, False)
     assert is_strong_utt(0.01, 0.1, True)
-
-
-@pytest.mark.parametrize("tc", [300, 400, 500])
-def test_confirm_window_half_open(tc):
-    c = Config(T_confirm=tc)
-    assert in_confirm_window(1000, 1000, c)
-    assert in_confirm_window(1000, 1000 + tc - 1, c)
-    assert not in_confirm_window(1000, 1000 + tc, c)
-    assert not in_confirm_window(1000, 999, c)
-
-
-def test_backchannel_after_window_not_resume():
-    assert judge("うん", 0, 399) == "backchannel"
-    assert judge("うん", 0, 400) == "unknown"
 
 
 def _pb(c, state, pos=0, e=1, u=1):

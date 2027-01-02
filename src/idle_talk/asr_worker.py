@@ -3,6 +3,7 @@
 エンジンは [asr].engine で選ぶ。reazon (既定) は ReazonSpeech を、kanaria は Kanaria v1.0 を sherpa-onnx で CPU 実行し、
 haas は Haas-ja-v1.0 を onnxruntime で GPU ([asr].gpu) 実行する (idle_talk.haas_onnx)。
 haas15 は Haas-ja-v1.5 の公式 ONNX 版を、同梱した Haas-ASR の推論コード (idle_talk.haas_asr) で GPU 実行する。
+haas15-cpu は同じ Haas-ja-v1.5 の sherpa-onnx int8 版 (非公式の変換) を CPU で実行する。
 cohere は Cohere Transcribe 2 を transformers で GPU ([asr].gpu) 実行する (torch が要るので [asr].python で venv を指せる)。
 どちらも faster-whisper と同じ形のセグメント (text / no_speech_prob / compression_ratio) を返す。
 """
@@ -209,6 +210,23 @@ def load_kanaria_model(asr: Asr) -> ReazonModel:
     return load_reazon_model(asr._replace(model_dir=asr.kanaria_dir))
 
 
+def load_haas15_cpu_model(asr: Asr) -> ReazonModel:
+    """Haas-ja-v1.5 の sherpa-onnx int8 版 ([asr].haas15_cpu_dir) を CPU で読み込む (VRAM は使わない)。
+
+    NeMo の TDT で入力は 128 次元なので、model_type と feature_dim が ReazonSpeech・Kanaria と違う
+    (docs/research/2026-12-31-haas15-sherpa-fast.md)。読み込み後に 1 秒の無音を 1 回認識しておく。"""
+    import numpy as np
+    import sherpa_onnx
+
+    d = Path(asr.haas15_cpu_dir)
+    files = {k: _pick_onnx(d, k) for k in ("encoder", "decoder", "joiner")}
+    model = ReazonModel(sherpa_onnx.OfflineRecognizer.from_transducer(
+        **files, tokens=str(d / "tokens.txt"), num_threads=asr.threads, sample_rate=ReazonModel.RATE,
+        feature_dim=128, decoding_method="greedy_search", model_type="nemo_transducer"))
+    model.recognize(np.zeros(ReazonModel.RATE, np.float32))
+    return model
+
+
 def load_haas15_model(asr: Asr, mode: str = "verbatim") -> HaasModel:
     """Haas-ja-v1.5 の公式 ONNX 版 ([asr].haas15_dir) を読み込む (onnxruntime 未導入なら ImportError、モデルが無ければ FileNotFoundError)。
 
@@ -242,7 +260,7 @@ def load_haas15_model(asr: Asr, mode: str = "verbatim") -> HaasModel:
 
 
 _LOADERS = {"reazon": load_reazon_model, "kanaria": load_kanaria_model, "haas": load_haas_model, "haas15": load_haas15_model,
-            "whisper": lambda asr: load_whisper_model(), "cohere": load_cohere_model}
+            "haas15-cpu": load_haas15_cpu_model, "whisper": lambda asr: load_whisper_model(), "cohere": load_cohere_model}
 
 
 FALLBACK_MIN_VOICED = 0.3  # 声らしさ (Silero) が SPEECH_ON 以上のチャンクがこの割合以上なら認識し直す
@@ -319,7 +337,7 @@ def load_fallback(asr: Asr, primary, load: Callable[[Asr], object] | None = None
     try:
         fb = (load or _LOADERS[asr.fallback])(asr)
     except Exception as e:  # noqa: BLE001  特殊モードが使えなくても通常のモードで動き続ける
-        print(f"asr_worker: fallback {asr.fallback} を読み込めない ({e})。haas15 だけで動く", file=sys.stderr)
+        print(f"asr_worker: fallback {asr.fallback} を読み込めない ({e})。{asr.engine} だけで動く", file=sys.stderr)
         return primary
     voiced = None
     try:
@@ -329,7 +347,7 @@ def load_fallback(asr: Asr, primary, load: Callable[[Asr], object] | None = None
         voiced = lambda a: voiced_ratio(a, session)  # noqa: E731
     except Exception as e:  # noqa: BLE001
         print(f"asr_worker: silero vad を読み込めない ({e})。空なら声の割合を見ずに認識し直す", file=sys.stderr)
-    print(f"asr_worker: fallback {asr.fallback} (haas15 が空で声の多い区間だけ)", file=sys.stderr)
+    print(f"asr_worker: fallback {asr.fallback} ({asr.engine} が空で声の多い区間だけ)", file=sys.stderr)
     return FallbackModel(primary, fb, voiced, name=f"fallback {asr.fallback}")
 
 
@@ -341,11 +359,12 @@ _INSTALL_HINT = {"reazon": "sherpa_onnx is not installed ({e}); pip install sher
                  "kanaria": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "haas": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
                  "haas15": "onnxruntime is not installed ({e}); pip install onnxruntime-gpu (または onnxruntime-directml)",
+                 "haas15-cpu": "sherpa_onnx is not installed ({e}); pip install sherpa-onnx",
                  "whisper": "faster_whisper is not installed ({e}); pip install faster-whisper",
                  "cohere": "torch / transformers is not installed ({e}); pip install torch \"transformers[audio]>=5.27\" "
                            "(または [asr].python に入れた venv の python を書く)"}
-_MODEL_KEY = {"reazon": "model_dir", "kanaria": "kanaria_dir", "haas": "haas_dir", "haas15": "haas15_dir", "whisper": "model_dir",
-              "cohere": "cohere_model"}
+_MODEL_KEY = {"reazon": "model_dir", "kanaria": "kanaria_dir", "haas": "haas_dir", "haas15": "haas15_dir",
+              "haas15-cpu": "haas15_cpu_dir", "whisper": "model_dir", "cohere": "cohere_model"}
 BLAS_THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
 
 

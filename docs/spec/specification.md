@@ -104,6 +104,10 @@ flowchart LR
   - CUDA の DLL は pip で入れたものから読む。
   - ONNX 版の認識結果は、NeMo 版と 7,025 件すべてで一致した。
   - asr-ja-bench (JSUT・JVNV・FLEURS) で、CER strict は ReazonSpeech の 7.36% から 4.79% に下がった。比較は `docs/research/2026-10-31-asr-comparison-haas-ja.md`。
+- `haas15-cpu` は Haas-ja-v1.5 の sherpa-onnx int8 版 (非公式の変換) を CPU で動かす (`load_haas15_cpu_model`)。
+  - モデルは `[asr].haas15_cpu_dir` (既定 `data/models/haas-ja-v1.5-sherpa-int8-fast`) から読む。`model_type="nemo_transducer"`・128 次元で読む。
+  - 重なる声で空を返すことがあるので、`haas15` と同じく `[asr].fallback` が使える。
+  - 会話 160 クリップで CER 3.7%・中央値 333ms (Kanaria は 4.7%・210ms)。比較は `docs/research/2026-12-31-haas15-sherpa-fast.md`。
 - `cohere` は Cohere Transcribe 2 を transformers で動かす (`load_cohere_model`、2026-12-13 に試用として追加)。
   - モデルは `[asr].cohere_model` (既定 Nano `CohereLabs/cohere-transcribe-2.0-nano`)。初回に Hugging Face から取得する。
   - `[asr].gpu` の GPU に bf16 で載せる (-1 なら CPU・float32)。`language="ja"` で 1 発話ずつ認識し、`HaasModel` に包んで物音・幻聴の除外を通す。
@@ -626,10 +630,10 @@ stateDiagram-v2
 - `interrupt_check`:
   - Director は `duck` のまま認識結果を待つ。時間切れでは止めない。
   - 区間が `MIN_SEG` 未満で終わったら (物音)、`resume` して `ai_playing` へ戻る。
-  - 語が認識され、確認窓内の相槌なら、`resume` して `ai_playing` へ戻る。
-  - 停止語・普通の発話・確認窓を過ぎた相槌なら、cancel して `user_speaking` へ進む。
+  - 相槌なら、認識結果を捨てて `DISCARDED` で `ai_playing` へ戻る。
+  - 停止語・普通の発話なら、cancel して `user_speaking` へ進む。
 - `DISCARDED` (認識結果を捨てた):
-  - 捨てる理由は、ASR 失敗・幻聴・語なし・自声・ドラマの台詞の回り込み・文脈の無い短い認識結果のいずれかである。
+  - 捨てる理由は、ASR 失敗・幻聴・語なし・自声・ドラマの台詞の回り込み・文脈の無い短い認識結果・AI の話の途中の相槌のいずれかである。
   - 最新の区間で発話が終わっているときだけ発生する。
   - `user_speaking` / `eot_check` なら、区間を破棄して `idle` へ進む。
   - `interrupt_check` なら、`resume` して `ai_playing` へ戻る。
@@ -659,7 +663,7 @@ flowchart TD
   B -- いいえ --> C["duck して<br/>認識結果を待つ"]
   C --> D{"語が出た?<br/>自声ではない?"}
   D -- いいえ --> R["resume<br/>(再生を続ける)"]
-  D -- はい --> E{"確認窓内の<br/>相槌?"}
+  D -- はい --> E{"話の途中の<br/>相槌?"}
   E -- はい --> R
   E -- いいえ --> X
 ```
@@ -674,11 +678,24 @@ flowchart TD
 
 相槌:
 
-- 相槌語は「うん / うんうん / へえ / ふーん / ええ / はい / なるほど / そう / そっか」である。
-- 相槌語が確認窓 `[開始, 開始 + T_confirm)` (T_confirm=400ms) の内側なら、相槌とみなして再生を再開する。
+- 認識結果が相槌の語の繰り返しだけなら、相槌とみなす (`interrupt.is_backchannel`)。例は「うんうん」「あ、なるほどね」「へえ、そうなんだ」「確かに」「すごい」「マジか」である。
+- 笑い声・咳払い (「フフフ」「コホン」) も相槌とみなす。
+- 相槌なら止めず、`duck` を戻して話し続ける。通常応答・自発発話・ドラマや画面の一言で同じである。
+- 認識にかかった時間は見ない。以前は `T_confirm` (400ms) 以内に限っていたが、発話の終わりと ASR を待つため、ほぼ間に合わなかった。
+- 相槌は `turns`・記憶に残さない。画面の文字起こし欄、talk.log の `USER(相槌):`、events の `user_backchannel` に出す。
+- AI の声の最中に始まった発話なら、`[asr].short_chars` で捨てる短い結果 (`short_reply_s = 0` のときの「うん」等) も相槌の語なら相槌として残す。
+- 発話として始まらない短い声も拾う (`soft_voice.SoftVoice`、2026-12-31)。
+  - 理由: `[vad].onset_ms` = 200 では、声の部分が 200ms ほどの「うん」「はい」「へえ」が発話として始まらずに消えた。
+  - AI の再生中に、閾値以上が `SOFT_ONSET_MS` (100ms) 続き、`SOFT_HANGOVER_MS` (200ms) 途切れたら認識する。`SOFT_MAX_MS` (1.5 秒) を超える音は捨てる。
+  - 音量も再生も変えない。相槌でなければ捨て、idle_talk.log に `soft voice discarded` と残す。
+  - ドラマ・文字起こし・ブラウザ補正なしモードでは使わない。
+- 相槌は、次の AI の発話 1 回だけ LLM の system に添える (`director.BC_NOTE`、新しい方から 3 つ)。話している最中の内容は変わらない。
+- 相槌の後に続きを話し始めていれば、続きの認識結果で決める。
+- 次のときは、相槌の語でも返事とみなして応答する。
+  - AI が問いかけの節 (末尾が ? / ですか / ますか) を言い終えてから `QUESTION_REPLY_S` (1.5 秒) 以内に話し始めた。
+  - 認識を待つ間に、AI が最後まで話し終えた (`short_chars` で捨てる短い結果は相槌として残す)。
 - 疑問形 (末尾が ? / ？) は相槌とみなさない。停止する。
-- 相槌語以外の語も相槌とみなさない。停止する。
-- 実際には、確認窓 (400ms) はほぼ間に合わない。発話終了後の無音 hangover (200ms) と ASR を待つためである。そのため、再生中の相槌は多くの場合に停止になる (要確認: `T_confirm` の見直し)。
+- 用件や返事になりうる語 (「いいよ」「分かった」「ありがとう」「えっと」) と、相槌に続きがある発話 (「うん、それでさ」) も相槌とみなさない。停止する。
 
 発話が無かったとみなすもの:
 
@@ -1835,6 +1852,7 @@ flowchart LR
 | `g2_sample` | `{latency_ms}` | 発話開始 → duck / 停止開始 |
 | `soak_sample` | `{rss_mib, vram_mib}` | 常駐試験 |
 | `backchannel` / `backchannel_misfire` | — | 相槌の再生 / 誤発火 |
+| `user_backchannel` | `{utterance_id, text}` | 利用者の相槌で止めずに話し続けた 1 回につき 1 行 |
 | `spontaneous_fire` / `spontaneous_cancel` | — | 自発発話の発火 / 取消 |
 | `drama_mode` | `{on}` | ドラマモードのオン / オフ |
 | `drama_react` / `drama_finale` | `{}` / `{notes, rest}` | 一言 / 総合的な感想の発火 |
@@ -2013,9 +2031,8 @@ flowchart LR
 | チャンク | 下りで送る音声の単位。`epoch/utterance_id/chunk_id` で識別する |
 | 節 | LLM の出力を句点・読点などで区切った、合成できる最小のまとまり |
 | duck | AI の音量を下げること (`DUCK_GAIN`) |
-| 確認窓 | 割り込みの発話開始から `T_confirm` の半開区間。相槌かどうかを判定する |
 | 停止語 | 言うと AI の発話を即止める語 (`STOP_WORDS`) |
-| 相槌語 | 確認窓内なら AI の発話を止めない語 (うん・へえ 等) |
+| 相槌語 | AI の話の途中に言っても発話を止めない語 (うん・へえ・なるほど 等) |
 | 自声除外 | スピーカーから回り込んだ AI 自身の声の認識結果を捨てること |
 | 回り込み | スピーカーの音をマイクが拾うこと |
 | 幻聴 | 音声認識が無音や雑音から出した偽の文字列 |
