@@ -967,6 +967,7 @@ flowchart TD
   - 概要は、タグを除いて `CARD_FACTS_MAX`=200 字に切る。
   - 使ったカードには、その場で `used_at` を記録する。再利用しない。
 - カードが無ければ、`director.SPONT_TOPICS` から無作為に話題を選ぶ。
+- どの話題でも、指示の末尾に `SPONT_AGE_NOTE` (自分の年齢や、何年生きてきたかは口にしない) を足す。通常応答には足さないので、聞かれれば答える (`docs/research/2026-12-30-persona-age.md`)。
 - カードで話すときは、履歴を直近 `CARD_TURNS`=2 件に絞る。
 - カードで話すときは、`CARD_PROMPT` / `RADIO_CARD_PROMPT` で次のように指示する。
   - 前の話の情景や言い回し (天気・音など) を繰り返さない。

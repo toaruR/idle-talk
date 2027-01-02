@@ -81,6 +81,9 @@ CARD_PROMPT = ("(利用者は黙っています。{topic}を話題に話しか�
                + CARD_RULES + "最初は見出しの要点を短く伝え、自分の感想を一言添えて 1〜2 文で話してください。"
                "詳しい中身は利用者が興味を示してから話してください。"
                "感想で終える回と、話の流れで気になることを自然に一つ尋ねる回を織り交ぜてください)")
+# 自発発話の頼み方の末尾に添える。「体験談」「感想」を求めると、人物設定の年齢 (200 歳) を「200年生きてるけど」と持ち出す。
+# 出身などまで止めると宇宙人らしさも消えるので年齢だけに絞る (docs/research/2026-12-30-persona-age.md)
+SPONT_AGE_NOTE = "\n(自分の年齢や、何年生きてきたかは口にしないでください)"
 FRAME_BYTES = 640  # 20ms @ 16kHz s16le
 # ブラウザ (web/player.js MAX_LOOKAHEAD) が再生中チャンクの後ろに保持する数。超えて送ると dropped で捨てられる
 DOWN_LOOKAHEAD = 1
@@ -1427,7 +1430,7 @@ class IdleTalkDirector:
             prompt = ("(利用者は黙っています。これまでの会話と違う話題を自分から振ってください。"
                       f"例えば{topic}について、自分の話を一言添えて 1〜2 文で短く話しかけてください。"
                       "感想で終える回と、話の流れで気になることを自然に一つ尋ねる回を織り交ぜてください)")
-        messages.append({"role": "user", "content": prompt})
+        messages.append({"role": "user", "content": prompt + SPONT_AGE_NOTE})
         self.path_calls.append(("spontaneous", "play_utterance"))  # 通常応答と同じ play_utterance を通る
         me = asyncio.current_task()
         await self.pipeline.respond(messages, tail=residence_question)
